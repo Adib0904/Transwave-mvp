@@ -85,6 +85,7 @@ type Dialog =
   | null;
 type AssignedService = JobDetail["services"][number];
 type RefreshScope = "masters" | "jobs" | "invoices" | "vendorBills" | "users";
+type DeletableMaster = "customers" | "vendors" | "ports" | "services" | "branches" | "tax-rates";
 const pageDataScopes: Record<Page, RefreshScope[]> = {
   Dashboard: ["masters", "jobs", "invoices"],
   Customers: ["masters"],
@@ -313,6 +314,7 @@ export function Workspace() {
     user?.role ?? "VIEWER",
   );
   const canManageSetup = ["OWNER", "ADMIN", "OPERATIONS"].includes(user?.role ?? "VIEWER");
+  const canDeleteMasters = ["OWNER", "ADMIN"].includes(user?.role ?? "VIEWER");
   const editorPage: NavigationPage | null =
     dialog === "job" || (dialog === "charge" && Boolean(chargeService?.charge))
       ? "Jobs"
@@ -622,6 +624,18 @@ export function Workspace() {
     setVendorInvoicePrefill(null);
     goTo("Costs");
   };
+  function deleteMaster(kind: DeletableMaster, id: string, name: string) {
+    if (!session || !canDeleteMasters) return;
+    void confirmAction({
+      title: "Delete master record?",
+      message: `${name} will be permanently deleted if it is unused.`,
+      confirmLabel: "Delete record",
+      danger: true,
+    }, () => api.deleteMaster(session, kind, id), () => {
+      setToast(`${name} deleted successfully`);
+      if (kind === "customers") router.push("/customers");
+    }, ["masters"]);
+  }
   if (!session || !user || !masters)
     return (
       <div className="center-state">{error || "Loading company data…"}</div>
@@ -836,6 +850,7 @@ export function Workspace() {
             selectedId={record?.section === "customers" ? record.id : null}
             onOpen={(id) => router.push(`/customers/${encodeURIComponent(id)}`)}
             canEdit={canManageOperations}
+            onDelete={canDeleteMasters ? (value) => deleteMaster("customers", value.id, value.name) : undefined}
             onEdit={(value) => {
               setEditingCustomer(value);
               setDialog("customer");
@@ -1042,6 +1057,7 @@ export function Workspace() {
             onEdit={() => setDialog("vendorBill")}
             onDelete={() => selectedVendorBill && void confirmAction({ title: "Delete vendor invoice?", message: `${selectedVendorBill.vendorInvoiceNumber} and its uploaded document will be permanently deleted.`, confirmLabel: "Delete invoice", danger: true }, () => api.removeVendorBill(session, selectedVendorBill), () => setSelectedVendorBill(null), ["vendorBills"])}
             onVendor={(vendor) => { setEditingVendor(vendor); setDialog("vendor"); }}
+            onDeleteVendor={canDeleteMasters ? (vendor) => deleteMaster("vendors", vendor.id, vendor.name) : undefined}
             onOpenInvoice={openInvoice}
             onOpenDocument={(path) => void openVendorDocument(path)}
           />
@@ -1050,6 +1066,7 @@ export function Workspace() {
           <Masters
             data={masters}
             canEdit={canManageSetup}
+            onDelete={canDeleteMasters ? deleteMaster : undefined}
             onNewPort={() => {
               setEditingPort(null);
               setDialog("port");
@@ -1554,6 +1571,7 @@ function Customers({
   onOpen,
   canEdit,
   onEdit,
+  onDelete,
 }: {
   viewStateKey: string;
   customers: Customer[];
@@ -1561,6 +1579,7 @@ function Customers({
   onOpen(id: string): void;
   canEdit: boolean;
   onEdit(c: Customer): void;
+  onDelete?(c: Customer): void;
 }) {
   const [pagination, setPagination] = usePersistedViewState(viewStateKey, { page: 1, pageSize: 10 });
   const visibleCustomers = customers.slice((pagination.page - 1) * pagination.pageSize, pagination.page * pagination.pageSize);
@@ -1608,6 +1627,7 @@ function Customers({
       return <Panel title={customer.name} sub={`${customer.code} · ${customer.active ? "Active" : "Inactive"}`} action={canEdit ? "Edit customer" : undefined} onAction={() => onEdit(customer)}>
         <div className="detail-grid"><Detail label="TRN" value={customer.trn || "—"}/><Detail label="VAT number" value={customer.vatNumber || "—"}/><Detail label="Currency" value={customer.defaultCurrency}/><Detail label="Payment terms" value={`${customer.paymentTermsDays} days`}/><Detail label="Email" value={customer.email || "—"}/><Detail label="Phone" value={customer.phone || "—"}/></div>
         <Detail label="Billing address" value={customer.billingAddress || "Not provided"}/>
+        {onDelete && <div className="form-actions"><button className="danger-link" type="button" onClick={() => onDelete(customer)}>Delete customer</button></div>}
       </Panel>;
     })()}
     </div>
@@ -2428,7 +2448,7 @@ function Invoices({
   );
 }
 
-function Costs({ session, canViewReports, viewStateKey, bills, onLoadMore, invoices, vendors, agents, selected, routeId, canEdit, onOpen, onEdit, onDelete, onVendor, onOpenInvoice, onOpenDocument, detailOnly }: { session: Session; canViewReports: boolean; viewStateKey: string; bills: VendorBill[]; onLoadMore(offset: number): Promise<RecordPage<VendorBill>>; invoices: Invoice[]; vendors: Vendor[]; agents: Agent[]; selected: VendorBill | null; routeId: string | null; canEdit: boolean; onOpen(id: string): void; onEdit(): void; onDelete(): void; onVendor(vendor: Vendor): void; onOpenInvoice(id: string): void; onOpenDocument(path: string): void; detailOnly: boolean }) {
+function Costs({ session, canViewReports, viewStateKey, bills, onLoadMore, invoices, vendors, agents, selected, routeId, canEdit, onOpen, onEdit, onDelete, onVendor, onDeleteVendor, onOpenInvoice, onOpenDocument, detailOnly }: { session: Session; canViewReports: boolean; viewStateKey: string; bills: VendorBill[]; onLoadMore(offset: number): Promise<RecordPage<VendorBill>>; invoices: Invoice[]; vendors: Vendor[]; agents: Agent[]; selected: VendorBill | null; routeId: string | null; canEdit: boolean; onOpen(id: string): void; onEdit(): void; onDelete(): void; onVendor(vendor: Vendor): void; onDeleteVendor?(vendor: Vendor): void; onOpenInvoice(id: string): void; onOpenDocument(path: string): void; detailOnly: boolean }) {
   const currentYear = String(new Date().getFullYear());
   const [viewState, setViewState, viewStateLoaded] = usePersistedViewState(viewStateKey, {
     listView: "invoices" as "invoices" | "vendors" | "reports",
@@ -2669,6 +2689,7 @@ function Costs({ session, canViewReports, viewStateKey, bills, onLoadMore, invoi
             <span><b>{vendor.name}</b><small>{vendor.code} · {vendor.defaultCurrency} · {vendor.trn || "No TRN"}</small></span>
             <Tag text={vendor.active ? "ACTIVE" : "INACTIVE"} />
             {canEdit && <button className="link-button" onClick={() => onVendor(vendor)}>Edit</button>}
+            {onDeleteVendor && <button className="danger-link" type="button" onClick={() => onDeleteVendor(vendor)}>Delete</button>}
           </div>) : <p className="empty-inline">{vendors.length ? "No vendors match your search." : "Add the first vendor before recording a vendor invoice."}</p>}</div>
         </div> : null}
       </Panel>}
@@ -2993,6 +3014,7 @@ function VendorBillDialog({initial,data,jobs,invoices,bills,close,save}:{initial
 function Masters({
   data,
   canEdit,
+  onDelete,
   onNewPort,
   onEditPort,
   onTogglePort,
@@ -3010,6 +3032,7 @@ function Masters({
 }: {
   data: MasterData;
   canEdit: boolean;
+  onDelete?(kind: DeletableMaster, id: string, name: string): void;
   onNewPort(): void;
   onEditPort(p: Port): void;
   onTogglePort(p: Port): void;
@@ -3055,6 +3078,7 @@ function Masters({
                   >
                     {p.active ? "Deactivate" : "Activate"}
                   </button>
+                  {onDelete && <button className="danger-link" type="button" onClick={() => onDelete("ports", p.id, p.name)}>Delete</button>}
                 </>
               )}
             </div>
@@ -3091,6 +3115,7 @@ function Masters({
                   >
                     {s.active ? "Deactivate" : "Activate"}
                   </button>
+                  {onDelete && <button className="danger-link" type="button" onClick={() => onDelete("services", s.id, s.name)}>Delete</button>}
                 </>
               )}
             </div>
@@ -3099,12 +3124,12 @@ function Masters({
       </Panel>
       <Panel title="Branches" sub="Company locations used on jobs and invoices" action={canEdit ? "+ Add branch" : undefined} onAction={onNewBranch}>
         <div className="record-list">
-          {data.branches.map((branch) => <div key={branch.id}><span><b>{branch.name}</b><small>{branch.code} · {branch.emirate}</small></span><Tag text={branch.active ? "ACTIVE" : "INACTIVE"}/>{canEdit&&<><button className="link-button" onClick={()=>onEditBranch(branch)}>Edit</button><button className="danger-link" onClick={()=>onToggleBranch(branch)}>{branch.active?"Deactivate":"Activate"}</button></>}</div>)}
+          {data.branches.map((branch) => <div key={branch.id}><span><b>{branch.name}</b><small>{branch.code} · {branch.emirate}</small></span><Tag text={branch.active ? "ACTIVE" : "INACTIVE"}/>{canEdit&&<><button className="link-button" onClick={()=>onEditBranch(branch)}>Edit</button><button className="danger-link" onClick={()=>onToggleBranch(branch)}>{branch.active?"Deactivate":"Activate"}</button></>}{onDelete && <button className="danger-link" type="button" onClick={() => onDelete("branches", branch.id, branch.name)}>Delete</button>}</div>)}
         </div>
       </Panel>
       <Panel title="Tax rates" sub="VAT defaults for services and new charges" action={canEdit ? "+ Add tax rate" : undefined} onAction={onNewTaxRate}>
         <div className="record-list">
-          {data.taxRates.map((tax) => <div key={tax.id}><span><b>{tax.code} · {tax.rate}%</b><small>{label(tax.category)} · from {tax.effectiveFrom}</small></span>{canEdit&&<button className="link-button" onClick={()=>onEditTaxRate(tax)}>Edit</button>}</div>)}
+          {data.taxRates.map((tax) => <div key={tax.id}><span><b>{tax.code} · {tax.rate}%</b><small>{label(tax.category)} · from {tax.effectiveFrom}</small></span>{canEdit&&<button className="link-button" onClick={()=>onEditTaxRate(tax)}>Edit</button>}{onDelete && <button className="danger-link" type="button" onClick={() => onDelete("tax-rates", tax.id, tax.code)}>Delete</button>}</div>)}
         </div>
         <Detail label="Currencies" value={data.currencies.join(" · ")} />
       </Panel>

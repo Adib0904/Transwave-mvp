@@ -68,6 +68,7 @@ async function call<T>(session: Session, path: string, init?: RequestInit): Prom
 export const api = {
   me: (s: Session) => call<UserContext>(s, "/account/me"),
   masters: (s: Session) => call<MasterData>(s, "/masters"),
+  deleteMaster: (s: Session, kind: "customers" | "vendors" | "ports" | "services" | "branches" | "tax-rates", id: string) => call<{ deleted: boolean }>(s, `/masters/${kind}/${id}`, { method: "DELETE" }),
   createCustomer: (s: Session, value: SaveCustomer) => call<Customer>(s, "/masters/customers", { method: "POST", body: JSON.stringify(value) }),
   updateCustomer: (s: Session, id: string, value: Partial<SaveCustomer>) => call<Customer>(s, `/masters/customers/${id}`, { method: "PATCH", body: JSON.stringify(value) }),
   createVendor: (s: Session, value: SaveVendor) => call<Vendor>(s, "/masters/vendors", { method: "POST", body: JSON.stringify(value) }),
