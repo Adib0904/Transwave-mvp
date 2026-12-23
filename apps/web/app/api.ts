@@ -36,7 +36,8 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 if (!supabaseUrl || !supabaseKey) throw new Error("Supabase browser environment is not configured");
 
-export const supabase = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: true, autoRefreshToken: true } });
+export const authStorageKey = `sb-${new URL(supabaseUrl).hostname.split(".")[0]}-auth-token`;
+export const supabase = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, storageKey: authStorageKey } });
 
 function safeInvoiceFileName(fileName: string) {
   const baseName = fileName.replace(/\.pdf$/i, "").replace(/[^a-z\d]/gi, "");
@@ -161,7 +162,7 @@ export const api = {
     }
     return call<AuditLogPage>(s, `/audit-logs?${params.toString()}`);
   },
-  authEvent: (s: Session, event: "login" | "logout") => call<void>(s, "/audit-logs/auth-event", { method: "POST", body: JSON.stringify({ event }) }),
+  authEvent: (s: Session, event: "login" | "logout", signal?: AbortSignal) => call<void>(s, "/audit-logs/auth-event", { method: "POST", body: JSON.stringify({ event }), signal }),
   createUser: (s: Session, value: CreateManagedUser) => call<ManagedUser>(s, "/users", { method: "POST", body: JSON.stringify(value) }),
   updateUser: (s: Session, id: string, value: UpdateManagedUser) => call<ManagedUser>(s, `/users/${id}`, { method: "PATCH", body: JSON.stringify(value) })
 };
