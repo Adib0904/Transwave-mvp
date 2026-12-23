@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { saveAgentSchema, saveBranchSchema, saveCustomerSchema, savePortSchema, saveServiceSchema, saveTaxRateSchema, saveVendorSchema, updateTaxRateSchema, type SaveAgent, type SaveBranch, type SaveCustomer, type SavePort, type SaveService, type SaveTaxRate, type SaveVendor } from "@transwave/contracts";
 import { SupabaseAuthGuard } from "../auth/supabase-auth.guard.js";
@@ -13,6 +13,15 @@ import { MastersService } from "./masters.service.js";
 export class MastersController {
   constructor(@Inject(MastersService) private readonly masters: MastersService) {}
   @Get() list(@Req() request: AuthenticatedRequest) { return this.masters.list(request.database, request.auth.userId); }
+  @Delete(":kind/:id") deleteRecord(@Req() request: AuthenticatedRequest, @Param("kind") kind: string, @Param("id", ParseUUIDPipe) id: string) {
+    switch (kind) {
+      case "customers": case "vendors": case "ports": case "services": case "branches":
+        return this.masters.deleteRecord(request.database, request.auth.userId, kind, id);
+      case "tax-rates":
+        return this.masters.deleteRecord(request.database, request.auth.userId, "tax_rates", id);
+      default: throw new BadRequestException("This master record type cannot be deleted");
+    }
+  }
   @Post("customers") createCustomer(@Req() request: AuthenticatedRequest, @Body(new ZodValidationPipe(saveCustomerSchema)) input: SaveCustomer) { return this.masters.createCustomer(request.database, request.auth.userId, input); }
   @Patch("customers/:id") updateCustomer(@Req() request: AuthenticatedRequest, @Param("id", ParseUUIDPipe) id: string, @Body(new ZodValidationPipe(saveCustomerSchema.partial())) input: Partial<SaveCustomer>) { return this.masters.updateCustomer(request.database, request.auth.userId, id, input); }
   @Post("vendors") createVendor(@Req() request: AuthenticatedRequest, @Body(new ZodValidationPipe(saveVendorSchema)) input: SaveVendor) { return this.masters.createVendor(request.database, request.auth.userId, input); }

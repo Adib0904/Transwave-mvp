@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 import type { Agent, Customer, MasterData, Port, SaveAgent, SaveBranch, SaveCustomer, SavePort, SaveService, SaveTaxRate, SaveVendor, Vendor } from "@transwave/contracts";
 import type { Database, TransWaveDatabaseClient } from "@transwave/database";
 import { requireData, throwDatabaseError } from "../common/database-error.js";
@@ -18,6 +18,17 @@ const mapAgent = (row: AgentRow): Agent => ({ id: row.id, name: row.name, email:
 
 @Injectable()
 export class MastersService {
+  async deleteRecord(database: TransWaveDatabaseClient, userId: string, table: "customers" | "vendors" | "ports" | "services" | "branches" | "tax_rates", id: string) {
+    const tenant = await requireTenantRole(database, userId, ["OWNER", "ADMIN"]);
+    const result = await database.from(table).delete().eq("company_id", tenant.companyId).eq("id", id).select("id").maybeSingle();
+    if (result.error?.code === "23503") {
+      throw new ConflictException(result.error.message.includes("LAST_ACTIVE_BRANCH")
+        ? "The last active branch cannot be deleted."
+        : "This record is linked to existing records and cannot be deleted.");
+    }
+    requireData(result.data, result.error, "Master record not found");
+    return { deleted: true };
+  }
   async list(database: TransWaveDatabaseClient, userId: string): Promise<MasterData> {
     const tenant = await resolveTenant(database, userId);
     const [customers, vendors, agents, ports, services, taxRates, branches, currencies] = await Promise.all([
