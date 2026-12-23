@@ -34,6 +34,50 @@ export type Database = {
   }
   public: {
     Tables: {
+      agents: {
+        Row: {
+          active: boolean
+          company_id: string
+          created_at: string
+          email: string | null
+          id: string
+          name: string
+          notes: string | null
+          phone: string | null
+          updated_at: string
+        }
+        Insert: {
+          active?: boolean
+          company_id: string
+          created_at?: string
+          email?: string | null
+          id?: string
+          name: string
+          notes?: string | null
+          phone?: string | null
+          updated_at?: string
+        }
+        Update: {
+          active?: boolean
+          company_id?: string
+          created_at?: string
+          email?: string | null
+          id?: string
+          name?: string
+          notes?: string | null
+          phone?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agents_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       audit_logs: {
         Row: {
           action: string
@@ -259,6 +303,7 @@ export type Database = {
           company_id: string
           company_name: string
           created_at: string
+          created_by: string | null
           customer_code: string
           default_currency: string
           email: string | null
@@ -275,6 +320,7 @@ export type Database = {
           company_id: string
           company_name: string
           created_at?: string
+          created_by?: string | null
           customer_code: string
           default_currency: string
           email?: string | null
@@ -291,6 +337,7 @@ export type Database = {
           company_id?: string
           company_name?: string
           created_at?: string
+          created_by?: string | null
           customer_code?: string
           default_currency?: string
           email?: string | null
@@ -361,6 +408,7 @@ export type Database = {
       }
       invoice_line_agent_commissions: {
         Row: {
+          agent_id: string | null
           agent_name_snapshot: string
           commission_per_container_aed: number
           company_id: string
@@ -369,6 +417,7 @@ export type Database = {
           recorded_at: string
         }
         Insert: {
+          agent_id?: string | null
           agent_name_snapshot: string
           commission_per_container_aed: number
           company_id: string
@@ -377,6 +426,7 @@ export type Database = {
           recorded_at?: string
         }
         Update: {
+          agent_id?: string | null
           agent_name_snapshot?: string
           commission_per_container_aed?: number
           company_id?: string
@@ -385,6 +435,13 @@ export type Database = {
           recorded_at?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "invoice_line_agent_commissions_agent_fkey"
+            columns: ["agent_id", "company_id"]
+            isOneToOne: false
+            referencedRelation: "agents"
+            referencedColumns: ["id", "company_id"]
+          },
           {
             foreignKeyName: "invoice_line_agent_commissions_invoice_id_company_id_fkey"
             columns: ["invoice_id", "company_id"]
@@ -403,6 +460,7 @@ export type Database = {
       }
       invoice_line_profit_details: {
         Row: {
+          agent_id: string | null
           agent_name_snapshot: string | null
           buying_cost_per_container_aed: number | null
           commission_quantity: number | null
@@ -414,6 +472,7 @@ export type Database = {
           selling_price_per_container_aed: number | null
         }
         Insert: {
+          agent_id?: string | null
           agent_name_snapshot?: string | null
           buying_cost_per_container_aed?: number | null
           commission_quantity?: number | null
@@ -425,6 +484,7 @@ export type Database = {
           selling_price_per_container_aed?: number | null
         }
         Update: {
+          agent_id?: string | null
           agent_name_snapshot?: string | null
           buying_cost_per_container_aed?: number | null
           commission_quantity?: number | null
@@ -436,6 +496,13 @@ export type Database = {
           selling_price_per_container_aed?: number | null
         }
         Relationships: [
+          {
+            foreignKeyName: "invoice_line_profit_details_agent_fkey"
+            columns: ["agent_id", "company_id"]
+            isOneToOne: false
+            referencedRelation: "agents"
+            referencedColumns: ["id", "company_id"]
+          },
           {
             foreignKeyName: "invoice_line_profit_details_invoice_id_company_id_fkey"
             columns: ["invoice_id", "company_id"]
@@ -1461,6 +1528,10 @@ export type Database = {
       }
       can_view_job: {
         Args: { target_company_id: string; target_job_id: string }
+        Returns: boolean
+      }
+      can_view_customer: {
+        Args: { target_company_id: string; target_customer_id: string }
         Returns: boolean
       }
       create_invoice_draft: {

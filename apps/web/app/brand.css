@@ -232,3 +232,17 @@ button:focus-visible {
   .invoice-list > .invoice { grid-template-columns: minmax(0, 1fr) auto; }
   .invoice-list > .invoice > strong { grid-column: 2; grid-row: 1 / span 4; }
 }
+
+.invoice-list > .customer-invoice-card > .invoice-card-payment {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.invoice-card-payment > strong { color: var(--ink); font-size: 12px; }
+.invoice-card-payment > small { font-size: 11px; }

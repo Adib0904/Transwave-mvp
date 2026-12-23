@@ -1,9 +1,11 @@
 "use client";
 import { createContext, FormEvent, Fragment, memo, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
 import type { Session } from "@supabase/supabase-js";
 import type {
   Charge,
+  Agent,
   AuditLog,
   Customer,
   Invoice,
@@ -14,6 +16,7 @@ import type {
   Port,
   RecordPage,
   SaveCustomer,
+  SaveAgent,
   SaveJob,
   ManagedUser,
   CreateManagedUser,
@@ -75,6 +78,7 @@ type Dialog =
   | "service"
   | "branch"
   | "taxRate"
+  | "agent"
   | "user"
   | "vendor"
   | "vendorBill"
@@ -286,6 +290,7 @@ export function Workspace() {
   >(null);
   const [editingBranch, setEditingBranch] = useState<MasterData["branches"][number] | null>(null);
   const [editingTaxRate, setEditingTaxRate] = useState<MasterData["taxRates"][number] | null>(null);
+  const [editingAgent, setEditingAgent] = useState<Agent | null>(null);
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
   const [editingVendor, setEditingVendor] = useState<Vendor | null>(null);
@@ -320,7 +325,8 @@ export function Workspace() {
             : (dialog === "port" && editingPort) ||
                 (dialog === "service" && editingService) ||
                 (dialog === "branch" && editingBranch) ||
-                (dialog === "taxRate" && editingTaxRate)
+                (dialog === "taxRate" && editingTaxRate) ||
+                (dialog === "agent" && editingAgent)
               ? "Masters"
               : dialog === "user" && editingUser
                 ? "Users"
@@ -882,6 +888,8 @@ export function Workspace() {
           <JobEditor
             initial={null}
             data={masters}
+            session={session}
+            updateMasters={(update) => setMasters((current) => current && update(current))}
             draftOwner={user.userId}
             close={closeJobPage}
             save={(input) =>
@@ -1021,6 +1029,7 @@ export function Workspace() {
             onLoadMore={(offset) => api.vendorBillPage(session, offset, 20)}
             invoices={invoices}
             vendors={masters.vendors}
+            agents={masters.agents}
             selected={record?.section === "costs"
               ? selectedVendorBill?.id === record.id
                 ? selectedVendorBill
@@ -1076,6 +1085,9 @@ export function Workspace() {
             onToggleBranch={(value) => void act(() => api.updateBranch(session, value.id, { active: !value.active }), undefined, ["masters"])}
             onNewTaxRate={() => { setEditingTaxRate(null); setDialog("taxRate"); }}
             onEditTaxRate={(value) => { setEditingTaxRate(value); setDialog("taxRate"); }}
+            onNewAgent={() => { setEditingAgent(null); setDialog("agent"); }}
+            onEditAgent={(value) => { setEditingAgent(value); setDialog("agent"); }}
+            onToggleAgent={(value) => void act(() => api.updateAgent(session, value.id, { active: !value.active }), undefined, ["masters"])}
           />
         )}
         {page === "Users" && (
@@ -1123,6 +1135,8 @@ export function Workspace() {
           <JobEditor
             initial={selectedJob}
             data={masters}
+            session={session}
+            updateMasters={(update) => setMasters((current) => current && update(current))}
             draftOwner={user.userId}
             close={() => setDialog(null)}
             save={(input) =>
@@ -1248,6 +1262,17 @@ export function Workspace() {
             save={(input) => void (editingTaxRate
               ? confirmAction({ title: "Save tax rate changes?", message: `Update ${editingTaxRate.code}? Existing invoice snapshots will not change.`, confirmLabel: "Save changes" }, () => api.updateTaxRate(session, editingTaxRate.id, input), undefined, ["masters"])
               : act(() => api.createTaxRate(session, input), undefined, ["masters"]))}
+          />
+        </EditorSurface>
+      )}
+      {dialog === "agent" && (
+        <EditorSurface inline={Boolean(editingAgent)} visible={page === "Masters"}>
+          <AgentDialog
+            initial={editingAgent}
+            close={() => setDialog(null)}
+            save={(input) => void (editingAgent
+              ? confirmAction({ title: "Save agent changes?", message: `Update ${editingAgent.name}? Historical commission snapshots will remain unchanged.`, confirmLabel: "Save changes" }, () => api.updateAgent(session, editingAgent.id, input), undefined, ["masters"])
+              : act(() => api.createAgent(session, input), undefined, ["masters"]))}
           />
         </EditorSurface>
       )}
@@ -2174,7 +2199,7 @@ function Invoices({
           {filteredInvoices.map((i) => {
             const relatedBills = bills.filter((bill) => invoiceVendorBillRelation(i, bill));
             return <button
-              className={selected?.id === i.id ? "invoice selected" : "invoice"}
+              className={selected?.id === i.id ? "invoice customer-invoice-card selected" : "invoice customer-invoice-card"}
               key={i.id}
               onClick={() => onOpen(i.id)}
             >
@@ -2187,8 +2212,11 @@ function Invoices({
                 const label = relation === "linked" ? "Vendor invoice" : relation === "bill-of-lading" ? "Vendor invoice · B/L match" : relation === "other-invoice" ? `Vendor invoice · linked to ${bill.customerInvoiceNumber || "another invoice"}` : "Vendor invoice · same job";
                 return `${label}: ${bill.vendorInvoiceNumber}`;
               }).join(" · ")}</small>}
-              <Tag text={i.paymentStatus === "PAID" ? "PAID" : i.status} />
-              <strong>{money.format(Number(i.total))}</strong>
+              <span className="invoice-card-payment">
+                <Tag text={i.paymentStatus === "PAID" ? "PAID" : i.status} />
+                <strong>{money.format(Number(i.total))}</strong>
+                {i.paymentDate && <small>Paid: {printDate(i.paymentDate)}</small>}
+              </span>
             </button>;
           })}
           {!filteredInvoices.length && (
@@ -2400,15 +2428,15 @@ function Invoices({
   );
 }
 
-function Costs({ session, canViewReports, viewStateKey, bills, onLoadMore, invoices, vendors, selected, routeId, canEdit, onOpen, onEdit, onDelete, onVendor, onOpenInvoice, onOpenDocument, detailOnly }: { session: Session; canViewReports: boolean; viewStateKey: string; bills: VendorBill[]; onLoadMore(offset: number): Promise<RecordPage<VendorBill>>; invoices: Invoice[]; vendors: Vendor[]; selected: VendorBill | null; routeId: string | null; canEdit: boolean; onOpen(id: string): void; onEdit(): void; onDelete(): void; onVendor(vendor: Vendor): void; onOpenInvoice(id: string): void; onOpenDocument(path: string): void; detailOnly: boolean }) {
+function Costs({ session, canViewReports, viewStateKey, bills, onLoadMore, invoices, vendors, agents, selected, routeId, canEdit, onOpen, onEdit, onDelete, onVendor, onOpenInvoice, onOpenDocument, detailOnly }: { session: Session; canViewReports: boolean; viewStateKey: string; bills: VendorBill[]; onLoadMore(offset: number): Promise<RecordPage<VendorBill>>; invoices: Invoice[]; vendors: Vendor[]; agents: Agent[]; selected: VendorBill | null; routeId: string | null; canEdit: boolean; onOpen(id: string): void; onEdit(): void; onDelete(): void; onVendor(vendor: Vendor): void; onOpenInvoice(id: string): void; onOpenDocument(path: string): void; detailOnly: boolean }) {
   const currentYear = String(new Date().getFullYear());
   const [viewState, setViewState, viewStateLoaded] = usePersistedViewState(viewStateKey, {
     listView: "invoices" as "invoices" | "vendors" | "reports",
     vendorSearch: "", billSearch: "", billVendorFilter: "", billStatusFilter: "ALL",
     paymentDateFrom: "", paymentDateTo: "", billPage: 1, vendorPage: 1, pageSize: 10,
-    profitPeriod: "month" as "month" | "year" | "all", profitMonth: String(new Date().getMonth() + 1).padStart(2, "0"), profitYear: currentYear,
+    profitPeriod: "month" as "month" | "year" | "all", profitMonth: String(new Date().getMonth() + 1).padStart(2, "0"), profitYear: currentYear, profitAgent: "",
   });
-  const { listView: storedListView, vendorSearch, billSearch, billVendorFilter, billStatusFilter, paymentDateFrom, paymentDateTo, vendorPage, pageSize, profitPeriod, profitMonth, profitYear } = viewState;
+  const { listView: storedListView, vendorSearch, billSearch, billVendorFilter, billStatusFilter, paymentDateFrom, paymentDateTo, vendorPage, pageSize, profitPeriod, profitMonth, profitYear, profitAgent } = viewState;
   const listView = !canViewReports && storedListView === "reports" ? "invoices" : storedListView;
   useEffect(() => {
     if (!canViewReports && storedListView === "reports") setViewState((state) => ({ ...state, listView: "invoices" }));
@@ -2442,7 +2470,7 @@ function Costs({ session, canViewReports, viewStateKey, bills, onLoadMore, invoi
     let active = true;
     setLoadingProfitReport(true);
     setProfitReportError("");
-    void api.invoiceCommissionReport(session, { fromDate: summaryFromDate, toDate: summaryToDate, dateBasis: "payment" }).then((report) => {
+    void api.invoiceCommissionReport(session, { fromDate: summaryFromDate, toDate: summaryToDate, agent: profitAgent || undefined, dateBasis: "payment" }).then((report) => {
       if (active) setProfitReport(report);
     }).catch(() => {
       if (active) setProfitReportError("Could not load profit totals.");
@@ -2450,7 +2478,7 @@ function Costs({ session, canViewReports, viewStateKey, bills, onLoadMore, invoi
       if (active) setLoadingProfitReport(false);
     });
     return () => { active = false; };
-  }, [session, summaryFromDate, summaryToDate, detailOnly, viewStateLoaded, canViewReports, profitReportRetry]);
+  }, [session, summaryFromDate, summaryToDate, profitAgent, detailOnly, viewStateLoaded, canViewReports, profitReportRetry]);
   useEffect(() => {
     const invoiceId = selected?.customerInvoiceId;
     if (!invoiceId) return;
@@ -2587,12 +2615,13 @@ function Costs({ session, canViewReports, viewStateKey, bills, onLoadMore, invoi
   return <div className={`cost-page${selected && !detailOnly ? " mobile-cost-detail" : !detailOnly ? " mobile-cost-list" : ""}`}>
     {!detailOnly && canViewReports && <section className="panel cost-profit-panel">
       <div className="panel-head cost-profit-heading">
-        <div><h2>Profit summary</h2><p>{profitPeriodLabel} · paid invoices counted by payment date · invoice totals in AED</p></div>
+        <div><h2>Profit summary</h2><p>{profitPeriodLabel}{profitAgent ? ` · ${agents.find((item) => item.id === profitAgent)?.name ?? "Selected agent"}` : " · all agents"} · paid invoices counted by payment date · invoice totals in AED</p></div>
         <div className="cost-profit-controls">
           <div className="dashboard-period-switch" role="group" aria-label="Cost reporting period">
             {(["month", "year", "all"] as const).map((period) => <button key={period} type="button" className={profitPeriod === period ? "active" : ""} aria-pressed={profitPeriod === period} onClick={() => updateViewState("profitPeriod", period)}>{period === "month" ? "Monthly" : period === "year" ? "Yearly" : "All time"}</button>)}
           </div>
           <div className="cost-profit-date-selectors">
+            <label><span>Agent</span><select value={profitAgent} onChange={(event) => updateViewState("profitAgent", event.target.value)}><option value="">All agents</option>{agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}{agent.active ? "" : " · Inactive"}</option>)}</select></label>
             {profitPeriod === "month" && <label><span>Month</span><select value={profitMonth} onChange={(event) => updateViewState("profitMonth", event.target.value)}>{Array.from({ length: 12 }, (_, index) => { const value = String(index + 1).padStart(2, "0"); return <option key={value} value={value}>{new Intl.DateTimeFormat("en", { month: "long" }).format(new Date(2000, index, 1))}</option>; })}</select></label>}
             {profitPeriod !== "all" && <label><span>Year</span><select value={profitYear} onChange={(event) => updateViewState("profitYear", event.target.value)}>{reportYears.map((year) => <option key={year} value={year}>{year}</option>)}</select></label>}
           </div>
@@ -2660,10 +2689,10 @@ function Costs({ session, canViewReports, viewStateKey, bills, onLoadMore, invoi
         <table className="charge-table"><thead><tr><th>Vendor service</th><th>Qty</th><th>Rate / FX</th><th>Cost AED</th><th>VAT</th></tr></thead><tbody>{selected.lines.map((line) => <tr key={line.id}>
           <td>{line.serviceName || line.description}<small>{line.description}</small></td><td>{line.quantity} {line.uom}{line.uom.trim().toUpperCase() === "INV" && linkedCustomerInvoice ? <small>Allocated across {linkedCustomerInvoice.lines.filter((invoiceLine) => invoiceLine.uom.trim().toUpperCase() === "CNT").reduce((sum, invoiceLine) => sum + Number(invoiceLine.quantity), 0)} customer containers</small> : null}</td><td>{formatChargeRate(line.currency, line.unitRate)}<small>{line.currency === "USD" ? `1 USD = ${line.exchangeRate} AED` : "1 AED = 1 AED"}</small></td><td>{money.format(Number(line.netAmountAed))}</td><td>{money.format(Number(line.vatAmountAed))}</td>
         </tr>)}</tbody></table>
-        {(canEdit || canViewReports) && <CostCommissionEditor key={`${linkedCustomerInvoice?.id ?? selected.customerInvoiceId ?? "unlinked"}:${linkedCustomerInvoice?.linkedVendorTotalAed === undefined ? "loading" : "loaded"}`} invoice={linkedCustomerInvoice?.linkedVendorTotalAed === undefined ? undefined : linkedCustomerInvoice} vendorInvoiceNumber={selected.vendorInvoiceNumber} canEdit={canEdit} save={async (invoice, agents, inputs) => {
+        {(canEdit || canViewReports) && <CostCommissionEditor key={`${linkedCustomerInvoice?.id ?? selected.customerInvoiceId ?? "unlinked"}:${linkedCustomerInvoice?.linkedVendorTotalAed === undefined ? "loading" : "loaded"}`} invoice={linkedCustomerInvoice?.linkedVendorTotalAed === undefined ? undefined : linkedCustomerInvoice} masterAgents={agents} vendorInvoiceNumber={selected.vendorInvoiceNumber} canEdit={canEdit} save={async (invoice, agents, inputs) => {
           const updated = await api.saveInvoiceProfitDetails(session, invoice.id, {
             agents: agents.map((agent) => ({
-              agentName: agent.agentName,
+              agentId: agent.agentId,
               commissionPerContainerAed: amountToAed(agent.commissionUsd, "3.685").toFixed(2),
             })),
             agentName: agents[0]?.agentName ?? null,
@@ -2688,11 +2717,12 @@ function Costs({ session, canViewReports, viewStateKey, bills, onLoadMore, invoi
   </div>;
 }
 
-function CostCommissionEditor({ invoice, vendorInvoiceNumber, canEdit, save }: {
+function CostCommissionEditor({ invoice, masterAgents, vendorInvoiceNumber, canEdit, save }: {
   invoice: Invoice | null | undefined;
+  masterAgents: Agent[];
   vendorInvoiceNumber: string;
   canEdit: boolean;
-  save(invoice: Invoice, agents: { agentName: string; commissionUsd: string }[], inputs: { buyingUsd: string; sellingUsd: string; referenceLineId: string | null }): Promise<void>;
+  save(invoice: Invoice, agents: { agentId: string; agentName: string; commissionUsd: string }[], inputs: { buyingUsd: string; sellingUsd: string; referenceLineId: string | null }): Promise<void>;
 }) {
   const containerLines = invoice?.lines.filter((line) => line.uom.trim().toUpperCase() === "CNT") ?? [];
   const [initialAgentEntries] = useState(() => {
@@ -2700,15 +2730,15 @@ function CostCommissionEditor({ invoice, vendorInvoiceNumber, canEdit, save }: {
     return recordedLine?.profitDetails?.agentCommissions?.length
       ? recordedLine.profitDetails.agentCommissions.map((agent, index) => ({
         id: `agent-${index + 1}`,
-        agentName: agent.agentName,
+        agentId: agent.agentId ?? masterAgents.find((item) => item.name.trim().toLocaleLowerCase() === agent.agentName.trim().toLocaleLowerCase())?.id ?? "",
         commissionUsd: (Number(agent.commissionPerContainerAed) / 3.685).toFixed(2),
       }))
       : recordedLine?.profitDetails?.agentName
-        ? [{ id: "agent-1", agentName: recordedLine.profitDetails.agentName, commissionUsd: (Number(recordedLine.profitDetails.commissionPerContainerAed) / 3.685).toFixed(2) }]
-        : [{ id: "agent-1", agentName: "", commissionUsd: "" }];
+        ? [{ id: "agent-1", agentId: masterAgents.find((item) => item.name.trim().toLocaleLowerCase() === recordedLine.profitDetails!.agentName!.trim().toLocaleLowerCase())?.id ?? "", commissionUsd: (Number(recordedLine.profitDetails.commissionPerContainerAed) / 3.685).toFixed(2) }]
+        : [{ id: "agent-1", agentId: "", commissionUsd: "" }];
   });
   const [agentIds, setAgentIds] = useState(() => initialAgentEntries.map((agent) => agent.id));
-  const [agentNames, setAgentNames] = useState<Record<string, string>>(() => Object.fromEntries(initialAgentEntries.map((agent) => [agent.id, agent.agentName])));
+  const [selectedAgentIds, setSelectedAgentIds] = useState<Record<string, string>>(() => Object.fromEntries(initialAgentEntries.map((agent) => [agent.id, agent.agentId])));
   const [commissionRates, setCommissionRates] = useState<Record<string, string>>(() => Object.fromEntries(initialAgentEntries.map((agent) => [agent.id, agent.commissionUsd])));
   const nextAgentId = useRef(initialAgentEntries.length + 1);
   const [saving, setSaving] = useState(false);
@@ -2735,18 +2765,18 @@ function CostCommissionEditor({ invoice, vendorInvoiceNumber, canEdit, save }: {
     const numeric = Number(trimmed);
     return Number.isFinite(numeric) ? numeric.toFixed(2) : trimmed;
   };
-  const buildSnapshot = (buying: string, selling: string, agents: { agentName: string; commissionUsd: string }[]) => JSON.stringify({
+  const buildSnapshot = (buying: string, selling: string, agents: { agentId: string; commissionUsd: string }[]) => JSON.stringify({
     buyingUsd: normalizeSnapshotAmount(buying),
     sellingUsd: normalizeSnapshotAmount(selling),
     agents: agents.map((agent) => ({
-      agentName: agent.agentName.trim(),
+      agentId: agent.agentId,
       commissionUsd: normalizeSnapshotAmount(agent.commissionUsd),
     })),
   });
   const [savedSnapshot, setSavedSnapshot] = useState(() => buildSnapshot(initialBuyingUsd, initialSellingUsd, initialAgentEntries));
   const [saveSuccess, setSaveSuccess] = useState("");
   const currentSnapshot = buildSnapshot(buyingUsd, sellingUsd, agentIds.map((id) => ({
-    agentName: agentNames[id] ?? "",
+    agentId: selectedAgentIds[id] ?? "",
     commissionUsd: commissionRates[id] ?? "",
   })));
   const hasChanges = currentSnapshot !== savedSnapshot;
@@ -2759,25 +2789,34 @@ function CostCommissionEditor({ invoice, vendorInvoiceNumber, canEdit, save }: {
   const totalContainers = invoiceContainerCount;
   const validAmount = (value: string) => value.trim() !== "" && Number.isFinite(Number(value)) && Number(value) >= 0;
   const referenceAmountsValid = [buyingUsd, sellingUsd].every((value) => value.trim() === "" || validAmount(value));
-  const complete = Boolean(totalContainers && referenceAmountsValid && agentIds.every((id) => (commissionRates[id] ?? "").trim() === "" || validAmount(commissionRates[id] ?? "")));
-  const agentRequired = agentIds.some((id) => Number(commissionRates[id] ?? "0") > 0 && !(agentNames[id] ?? "").trim());
+  const selectedMasterIds = agentIds.map((id) => selectedAgentIds[id]).filter(Boolean);
+  const duplicateAgent = new Set(selectedMasterIds).size !== selectedMasterIds.length;
+  const complete = Boolean(totalContainers && referenceAmountsValid && !duplicateAgent && agentIds.every((id) => ((commissionRates[id] ?? "").trim() === "" || validAmount(commissionRates[id] ?? "")) && (Number(commissionRates[id] ?? "0") === 0 || Boolean(selectedAgentIds[id]))));
+  const agentRequired = agentIds.some((id) => Number(commissionRates[id] ?? "0") > 0 && !selectedAgentIds[id]);
   const toAedTotal = (usd: string) => roundMoney(amountToAed(usd || "0", "3.685") * totalContainers);
   const commissionAed = complete ? roundMoney(agentIds.reduce((sum, id) => sum + toAedTotal(commissionRates[id] ?? "0"), 0)) : null;
   const vendorTotalAed = invoice.linkedVendorTotalAed == null ? null : Number(invoice.linkedVendorTotalAed);
   const { totalProfit: totalProfitAed, pureProfit: pureProfitAed } = invoiceProfitTotals(Number(invoice.total), vendorTotalAed, commissionAed);
   const submit = async () => {
     if (saving || !invoice.lines.length || !complete || !hasChanges) return;
-    const currentAgents = agentIds.map((id) => ({ id, agentName: (agentNames[id] ?? "").trim(), commissionUsd: commissionRates[id] ?? "0.00" }));
-    const missingAgent = currentAgents.find((agent) => Number(agent.commissionUsd) > 0 && !agent.agentName);
+    const currentAgents = agentIds.map((id) => {
+      const selectedAgent = masterAgents.find((agent) => agent.id === selectedAgentIds[id]);
+      return { id, agentId: selectedAgent?.id ?? "", agentName: selectedAgent?.name ?? "", commissionUsd: commissionRates[id] ?? "0.00" };
+    });
+    const missingAgent = currentAgents.find((agent) => Number(agent.commissionUsd) > 0 && !agent.agentId);
     if (missingAgent) {
-      setError(`Enter the agent name for Agent ${currentAgents.findIndex((agent) => agent.id === missingAgent.id) + 1} before saving its commission.`);
+      setError(`Select Agent ${currentAgents.findIndex((agent) => agent.id === missingAgent.id) + 1} before saving its commission.`);
+      return;
+    }
+    if (duplicateAgent) {
+      setError("Each agent can only be selected once.");
       return;
     }
     setSaving(true);
     setError("");
     setSaveSuccess("");
     try {
-      await save(invoice, currentAgents.filter((agent) => agent.agentName).map((agent) => ({ agentName: agent.agentName, commissionUsd: agent.commissionUsd })), { buyingUsd, sellingUsd, referenceLineId: sellingReferenceLine?.id ?? null });
+      await save(invoice, currentAgents.filter((agent) => agent.agentId).map((agent) => ({ agentId: agent.agentId, agentName: agent.agentName, commissionUsd: agent.commissionUsd })), { buyingUsd, sellingUsd, referenceLineId: sellingReferenceLine?.id ?? null });
       setSavedSnapshot(currentSnapshot);
       setSaveSuccess("Profit details saved successfully.");
     }
@@ -2802,29 +2841,31 @@ function CostCommissionEditor({ invoice, vendorInvoiceNumber, canEdit, save }: {
       </div>
       <div className="agent-commission-entries">
         {agentIds.map((id, index) => {
-          const name = agentNames[id] ?? "";
+          const selectedAgentId = selectedAgentIds[id] ?? "";
           const commissionUsd = commissionRates[id] ?? "";
           return <div className="agent-commission-entry" key={id}>
-            <Field label={Number(commissionUsd) > 0 ? `Agent ${index + 1} (required for commission)` : `Agent ${index + 1} (optional)`}><input value={name} disabled={saving} aria-invalid={Number(commissionUsd) > 0 && !name.trim() || undefined} onChange={(event) => { const value = event.target.value; setAgentNames((current) => ({ ...current, [id]: value })); if (value.trim()) setError(""); }} placeholder="Enter agent name" autoComplete="off" /></Field>
+            <Field label={Number(commissionUsd) > 0 ? `Agent ${index + 1} (required for commission)` : `Agent ${index + 1} (optional)`}><select value={selectedAgentId} disabled={saving} aria-invalid={Number(commissionUsd) > 0 && !selectedAgentId || undefined} onChange={(event) => { const value = event.target.value; setSelectedAgentIds((current) => ({ ...current, [id]: value })); if (value) setError(""); }}><option value="">Select agent</option>{masterAgents.filter((agent) => agent.active || agent.id === selectedAgentId).map((agent) => <option key={agent.id} value={agent.id} disabled={agentIds.some((entryId) => entryId !== id && selectedAgentIds[entryId] === agent.id)}>{agent.name}{agent.active ? "" : " · Inactive"}</option>)}</select></Field>
             <Field label="Commission per container (USD)"><input required type="number" min="0" step="0.01" value={commissionUsd} disabled={saving} onChange={(event) => setCommissionRates((current) => ({ ...current, [id]: event.target.value }))} placeholder="0.00" /></Field>
             <button className="link-button remove-agent-entry" type="button" disabled={saving} onClick={() => setAgentIds((current) => current.filter((item) => item !== id))}>Remove agent</button>
           </div>;
         })}
-        <button className="soft" type="button" disabled={saving} onClick={() => { const id = `agent-${nextAgentId.current++}`; setAgentNames((current) => ({ ...current, [id]: "" })); setCommissionRates((current) => ({ ...current, [id]: "" })); setAgentIds((current) => [...current, id]); }}>+ Add agent</button>
+        <button className="soft" type="button" disabled={saving || !masterAgents.some((agent) => agent.active)} onClick={() => { const id = `agent-${nextAgentId.current++}`; setSelectedAgentIds((current) => ({ ...current, [id]: "" })); setCommissionRates((current) => ({ ...current, [id]: "" })); setAgentIds((current) => [...current, id]); }}>+ Add agent</button>
       </div>
       <p className="form-help">Buying and selling per container are saved for reference only and do not change the invoice-total profit calculation. Only agent commission is multiplied by {totalContainers} containers. USD values are converted at 1 USD = 3.685 AED.</p>
-      {agentRequired && <p className="form-help" role="status">Enter a name for each agent with a non-zero commission.</p>}
+      {agentRequired && <p className="form-help" role="status">Select an agent for each non-zero commission.</p>}
+      {duplicateAgent && <p className="form-help" role="alert">Each agent can only be selected once.</p>}
+      {!masterAgents.some((agent) => agent.active) && <p className="form-help" role="status">Add or activate an agent in Masters before recording a new commission.</p>}
       <div className="metrics cost-metrics cost-profit-summary-metrics">
         <Metric label="Pure profit" value={pureProfitAed === null ? "Enter amounts" : money.format(pureProfitAed)} note="After agent commission" good={pureProfitAed !== null && pureProfitAed >= 0} />
         <Metric label="Agent commission" value={commissionAed === null ? "Enter amounts" : money.format(commissionAed)} note="AED total" />
         <Metric label="Total profit" value={totalProfitAed === null ? "Enter amounts" : money.format(totalProfitAed)} note="Selling minus buying" good={totalProfitAed !== null && totalProfitAed >= 0} />
       </div>
-      {agentIds.some((id) => (agentNames[id] ?? "").trim()) && <div className="agent-profit-per-agent" aria-label="Agent commission">
+      {agentIds.some((id) => selectedAgentIds[id]) && <div className="agent-profit-per-agent" aria-label="Agent commission">
         <h4>Agent commission</h4>
-        <div className="agent-profit-cards">{agentIds.filter((id) => (agentNames[id] ?? "").trim()).map((id) => {
+        <div className="agent-profit-cards">{agentIds.filter((id) => selectedAgentIds[id]).map((id) => {
           const individualCommissionAed = toAedTotal(commissionRates[id] ?? "0");
           return <article className="agent-profit-card" key={id}>
-            <h5>{(agentNames[id] ?? "").trim()}</h5>
+            <h5>{masterAgents.find((agent) => agent.id === selectedAgentIds[id])?.name ?? "Agent"}</h5>
             <dl><div><dt>Agent commission</dt><dd>{money.format(individualCommissionAed)}</dd></div></dl>
           </article>;
         })}</div>
@@ -2963,6 +3004,9 @@ function Masters({
   onToggleBranch,
   onNewTaxRate,
   onEditTaxRate,
+  onNewAgent,
+  onEditAgent,
+  onToggleAgent,
 }: {
   data: MasterData;
   canEdit: boolean;
@@ -2977,6 +3021,9 @@ function Masters({
   onToggleBranch(branch: MasterData["branches"][number]): void;
   onNewTaxRate(): void;
   onEditTaxRate(taxRate: MasterData["taxRates"][number]): void;
+  onNewAgent(): void;
+  onEditAgent(agent: Agent): void;
+  onToggleAgent(agent: Agent): void;
 }) {
   return (
     <div className="master-grid">
@@ -3061,6 +3108,16 @@ function Masters({
         </div>
         <Detail label="Currencies" value={data.currencies.join(" · ")} />
       </Panel>
+      <Panel title="Agents" sub="Commission partners used across shipments" action={canEdit ? "+ Add agent" : undefined} onAction={onNewAgent}>
+        <div className="record-list">
+          {data.agents.map((agent) => <div key={agent.id}>
+            <span><b>{agent.name}</b><small>{[agent.phone, agent.email].filter(Boolean).join(" · ") || "No contact details"}</small></span>
+            <Tag text={agent.active ? "ACTIVE" : "INACTIVE"} />
+            {canEdit && <><button className="link-button" onClick={() => onEditAgent(agent)}>Edit</button><button className="danger-link" onClick={() => onToggleAgent(agent)}>{agent.active ? "Deactivate" : "Activate"}</button></>}
+          </div>)}
+          {!data.agents.length && <p className="empty-inline">No agents recorded yet.</p>}
+        </div>
+      </Panel>
     </div>
   );
 }
@@ -3115,7 +3172,7 @@ function CostsReports({ session, viewStateKey }: { session: Session; viewStateKe
       <div className="agent-profit-filters">
         <Field label="Customer invoice date from"><input type="date" value={fromDate} onChange={(event) => setFilters((state) => ({ ...state, fromDate: event.target.value }))} /></Field>
         <Field label="Customer invoice date to"><input type="date" value={toDate} onChange={(event) => setFilters((state) => ({ ...state, toDate: event.target.value }))} /></Field>
-        <Field label="Agent"><select value={agent} onChange={(event) => setFilters((state) => ({ ...state, agent: event.target.value }))}><option value="">All agents</option><option value="__none__">No agent</option><option value="__unrecorded__">Commission not recorded</option>{report?.agents.map((name) => <option key={name} value={name}>{name}</option>)}</select></Field>
+        <Field label="Agent"><select value={agent} onChange={(event) => setFilters((state) => ({ ...state, agent: event.target.value }))}><option value="">All agents</option><option value="__none__">No agent</option><option value="__unrecorded__">Commission not recorded</option>{report?.agents.map((item) => <option key={item.id} value={item.id}>{item.name}{item.active ? "" : " · Inactive"}</option>)}</select></Field>
         <button type="button" className="soft" onClick={downloadCsv} disabled={!report?.items.length}>Export CSV</button>
       </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -3135,7 +3192,7 @@ function CostsReports({ session, viewStateKey }: { session: Session; viewStateKe
         </tbody><tfoot><tr><th colSpan={5}>Filtered totals{totalsIncomplete ? " · INCOMPLETE (known amounts only)" : ""}</th><th>{report.totals.containerCount}</th><th>{money.format(Number(report.totals.buyingCostAed))}</th><th>{money.format(Number(report.totals.salesRevenueAed))}</th><th>{money.format(Number(report.totals.grossProfitAed))}</th><th>{money.format(Number(report.totals.commissionAed))}</th><th>{money.format(Number(report.totals.companyPureProfitAed))}</th></tr></tfoot></table></div>
         <h2>Agent breakdown</h2>
         <div className="activity-table-scroll agent-profit-table-scroll"><table className="activity-table agent-profit-table"><thead><tr><th>Agent</th><th>Total containers</th><th>Agent commission</th><th>Pure profit</th></tr></thead><tbody>
-          {report.byAgent.map((item) => <tr key={item.agentName}><td><b>{item.agentName}</b></td><td>{item.containerCount}</td><td>{formatMoney(item.commissionAed)}</td><td>{formatMoney(item.companyPureProfitAed)}</td></tr>)}
+          {report.byAgent.map((item) => <tr key={item.agentId ?? item.agentName}><td><b>{item.agentName}</b></td><td>{item.containerCount}</td><td>{formatMoney(item.commissionAed)}</td><td>{formatMoney(item.companyPureProfitAed)}</td></tr>)}
           {!report.byAgent.length && <tr><td colSpan={4}>No agent commissions recorded for this period.</td></tr>}
         </tbody></table></div>
       </>}
@@ -3371,11 +3428,15 @@ function CustomerDialog({
   currencies,
   close,
   save,
+  loading = false,
+  error,
 }: {
   initial: Customer | null;
   currencies: string[];
   close(): void;
   save(v: SaveCustomer): void;
+  loading?: boolean;
+  error?: string;
 }) {
   return (
     <Modal title={initial ? "Edit customer" : "Create customer"} close={close}>
@@ -3452,10 +3513,11 @@ function CustomerDialog({
             type="number"
             min="0"
             max="365"
-            defaultValue={initial?.paymentTermsDays ?? 30}
+            defaultValue={initial?.paymentTermsDays ?? 0}
           />
         </Field>
-        <FormButtons label="Save customer" close={close} />
+        {error && <p className="error-banner" role="alert">{error}</p>}
+        <FormButtons label="Save customer" close={close} loading={loading} />
       </form>
     </Modal>
   );
@@ -3464,18 +3526,28 @@ function CustomerDialog({
 function JobEditor({
   initial,
   data,
+  session,
+  updateMasters,
   draftOwner,
   close,
   save,
 }: {
   initial: JobDetail | null;
   data: MasterData;
+  session: Session;
+  updateMasters(update: (current: MasterData) => MasterData): void;
   draftOwner: string;
   close(): void;
   save(v: SaveJob): Promise<boolean>;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [masterDialog, setMasterDialog] = useState<"customerId" | "branchId" | "pol" | "tp" | "pod" | "service" | null>(null);
+  const [masterSaving, setMasterSaving] = useState(false);
+  const [masterError, setMasterError] = useState("");
+  const masterSavingRef = useRef(false);
+  const [pendingSelection, setPendingSelection] = useState<{ field: NonNullable<typeof masterDialog>; id: string } | null>(null);
+  const restoredDraftOwner = useRef<string | null>(null);
   const [serviceIds, setServiceIds] = useState(
     initial?.services.map((s) => s.id) ?? [],
   );
@@ -3485,7 +3557,8 @@ function JobEditor({
   );
 
   useEffect(() => {
-    if (initial || !formRef.current) return;
+    if (initial || !formRef.current || restoredDraftOwner.current === draftOwner) return;
+    restoredDraftOwner.current = draftOwner;
     const draft = readJobFormDraft(draftOwner);
     if (!draft) return;
     for (const [name, value] of Object.entries(draft.values)) {
@@ -3525,6 +3598,48 @@ function JobEditor({
       : serviceIds.filter((item) => item !== id);
     setServiceIds(next);
     if (formRef.current) persistDraft(formRef.current, next);
+  }
+
+  useEffect(() => {
+    if (!pendingSelection || !formRef.current) return;
+    const { field, id } = pendingSelection;
+    if (field === "service") {
+      if (!data.services.some((service) => service.id === id)) return;
+      toggleService(id, true);
+    } else {
+      const control = formRef.current.elements.namedItem(field);
+      if (!(control instanceof HTMLSelectElement) || !Array.from(control.options).some((option) => option.value === id)) return;
+      control.value = id;
+      persistDraft(formRef.current);
+    }
+    setPendingSelection(null);
+  }, [pendingSelection, data]);
+
+  function openMaster(field: NonNullable<typeof masterDialog>) {
+    setMasterError("");
+    setMasterDialog(field);
+  }
+
+  function closeMaster() {
+    if (!masterSavingRef.current) setMasterDialog(null);
+  }
+
+  async function createMaster<T extends { id: string }>(work: () => Promise<T>, update: (current: MasterData, value: T) => MasterData) {
+    if (!masterDialog || masterSavingRef.current) return;
+    masterSavingRef.current = true;
+    setMasterSaving(true);
+    setMasterError("");
+    try {
+      const value = await work();
+      updateMasters((current) => update(current, value));
+      setPendingSelection({ field: masterDialog, id: value.id });
+      setMasterDialog(null);
+    } catch (reason) {
+      setMasterError(message(reason));
+    } finally {
+      masterSavingRef.current = false;
+      setMasterSaving(false);
+    }
   }
 
   function discardDraft() {
@@ -3637,7 +3752,7 @@ function JobEditor({
       </div>
       <FormSection title="Customer and route" note="Billing party and movement">
         <div className="two">
-          <Field label="Customer">
+          <div className="job-master-field"><Field label="Customer">
             <select
               name="customerId"
               required
@@ -3652,8 +3767,8 @@ function JobEditor({
                   </option>
                 ))}
             </select>
-          </Field>
-          <Field label="Branch">
+          </Field><button className="link-button job-master-add" type="button" onClick={() => openMaster("customerId")}>+ Add customer</button></div>
+          <div className="job-master-field"><Field label="Branch">
             <select
               name="branchId"
               required
@@ -3667,31 +3782,31 @@ function JobEditor({
                   </option>
                 ))}
             </select>
-          </Field>
+          </Field><button className="link-button job-master-add" type="button" onClick={() => openMaster("branchId")}>+ Add branch</button></div>
         </div>
         <div className="route-fields">
-          <Field label="POL">
+          <div className="job-master-field"><Field label="POL">
             <PortSelect
               name="pol"
               ports={data.ports}
               initial={initial?.polId}
             />
-          </Field>
-          <Field label="Transshipment port">
+          </Field><button className="link-button job-master-add" type="button" onClick={() => openMaster("pol")}>+ Add port</button></div>
+          <div className="job-master-field"><Field label="Transshipment port">
             <PortSelect
               name="tp"
               ports={data.ports}
               initial={initial?.transshipmentPortId || ""}
               optional
             />
-          </Field>
-          <Field label="POD">
+          </Field><button className="link-button job-master-add" type="button" onClick={() => openMaster("tp")}>+ Add port</button></div>
+          <div className="job-master-field"><Field label="POD">
             <PortSelect
               name="pod"
               ports={data.ports}
               initial={initial?.podId}
             />
-          </Field>
+          </Field><button className="link-button job-master-add" type="button" onClick={() => openMaster("pod")}>+ Add port</button></div>
         </div>
         <div className="two">
           <Field label="Origin port">
@@ -3920,7 +4035,7 @@ function JobEditor({
               saving the job.
             </small>
           </div>
-          <span>{serviceIds.length} selected</span>
+          <div className="job-service-actions"><span>{serviceIds.length} selected</span><button className="link-button job-master-add" type="button" onClick={() => openMaster("service")}>+ Add service</button></div>
         </div>
         <div className="service-picker">
           {data.services
@@ -3963,7 +4078,13 @@ function JobEditor({
       />
     </form>
   );
-  return initial ? (
+  const masterModal = masterDialog && createPortal(<InlineEditorContext.Provider value={false}>
+    {masterDialog === "customerId" ? <CustomerDialog initial={null} currencies={data.currencies} close={closeMaster} loading={masterSaving} error={masterError} save={(input) => void createMaster(() => api.createCustomer(session, input), (current, value) => ({ ...current, customers: [...current.customers, value] }))} />
+      : masterDialog === "branchId" ? <BranchDialog initial={null} close={closeMaster} loading={masterSaving} error={masterError} save={(input) => void createMaster(() => api.createBranch(session, input), (current, value) => ({ ...current, branches: [...current.branches, value] }))} />
+      : masterDialog === "service" ? <ServiceDialog initial={null} data={data} close={closeMaster} loading={masterSaving} error={masterError} save={(input) => void createMaster(() => api.createService(session, input), (current, value) => ({ ...current, services: [...current.services, value] }))} />
+      : <PortDialog initial={null} close={closeMaster} loading={masterSaving} error={masterError} save={(input) => void createMaster(() => api.createPort(session, input), (current, value) => ({ ...current, ports: [...current.ports, value] }))} />}
+  </InlineEditorContext.Provider>, document.body);
+  return <>{initial ? (
     <Modal title={`Edit ${initial.jobNumber}`} wide close={close}>
       {form}
     </Modal>
@@ -3981,7 +4102,7 @@ function JobEditor({
       </div>
       {form}
     </section>
-  );
+  )}{masterModal}</>;
 }
 
 function ContainerDialog({
@@ -4681,9 +4802,13 @@ function PortDialog({
   initial,
   close,
   save,
+  loading = false,
+  error,
 }: {
   initial: Port | null;
   close(): void;
+  loading?: boolean;
+  error?: string;
   save(v: {
     unLocode: string | null;
     name: string;
@@ -4727,7 +4852,8 @@ function PortDialog({
             />
           </Field>
         </div>
-        <FormButtons label="Save port" close={close} />
+        {error && <p className="error-banner" role="alert">{error}</p>}
+        <FormButtons label="Save port" close={close} loading={loading} />
       </form>
     </Modal>
   );
@@ -4738,10 +4864,14 @@ function ServiceDialog({
   data,
   close,
   save,
+  loading = false,
+  error,
 }: {
   initial: MasterData["services"][number] | null;
   data: MasterData;
   close(): void;
+  loading?: boolean;
+  error?: string;
   save(v: {
     code: string;
     name: string;
@@ -4807,20 +4937,22 @@ function ServiceDialog({
           Every job keeps its own agreed charge; this stores entry defaults
           only.
         </p>
-        <FormButtons label="Save service" close={close} />
+        {error && <p className="error-banner" role="alert">{error}</p>}
+        <FormButtons label="Save service" close={close} loading={loading} />
       </form>
     </Modal>
   );
 }
 
-function BranchDialog({ initial, close, save }: { initial: MasterData["branches"][number] | null; close(): void; save(value: SaveBranch): void }) {
+function BranchDialog({ initial, close, save, loading = false, error }: { initial: MasterData["branches"][number] | null; close(): void; save(value: SaveBranch): void; loading?: boolean; error?: string }) {
   return <Modal title={initial ? "Edit branch" : "Add branch"} close={close}>
     <form onSubmit={(event) => { event.preventDefault(); const d = new FormData(event.currentTarget); save({ code: String(d.get("code")).toUpperCase(), name: String(d.get("name")), emirate: String(d.get("emirate")), address: nullable(d, "address"), trn: nullable(d, "trn"), active: initial?.active ?? true }); }}>
       <div className="two"><Field label="Branch code"><input name="code" required defaultValue={initial?.code}/></Field><Field label="Branch name"><input name="name" required defaultValue={initial?.name}/></Field></div>
       <Field label="Emirate"><input name="emirate" required defaultValue={initial?.emirate}/></Field>
       <Field label="TRN (optional)"><input name="trn" defaultValue={initial?.trn || ""}/></Field>
       <Field label="Address (optional)"><textarea name="address" rows={3} defaultValue={initial?.address || ""}/></Field>
-      <FormButtons label="Save branch" close={close}/>
+      {error && <p className="error-banner" role="alert">{error}</p>}
+      <FormButtons label="Save branch" close={close} loading={loading}/>
     </form>
   </Modal>;
 }
@@ -4833,6 +4965,28 @@ function TaxRateDialog({ initial, close, save }: { initial: MasterData["taxRates
       <div className="two"><Field label="Effective from"><input name="effectiveFrom" required type="date" defaultValue={initial?.effectiveFrom || new Date().toISOString().slice(0,10)}/></Field><Field label="Effective to (optional)"><input name="effectiveTo" type="date" min={initial?.effectiveFrom} defaultValue={initial?.effectiveTo || ""}/></Field></div>
       <p className="form-help">Issued invoices keep their saved tax values. This default applies to future charges.</p>
       <FormButtons label="Save tax rate" close={close}/>
+    </form>
+  </Modal>;
+}
+
+function AgentDialog({ initial, close, save }: { initial: Agent | null; close(): void; save(value: SaveAgent): void }) {
+  return <Modal title={initial ? "Edit agent" : "Add agent"} close={close}>
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      save({
+        name: String(data.get("name")),
+        email: nullable(data, "email"),
+        phone: nullable(data, "phone"),
+        notes: nullable(data, "notes"),
+        active: initial?.active ?? true,
+      });
+    }}>
+      <Field label="Agent name"><input name="name" required maxLength={160} defaultValue={initial?.name} /></Field>
+      <div className="two"><Field label="Phone (optional)"><input name="phone" maxLength={32} defaultValue={initial?.phone || ""} /></Field><Field label="Email (optional)"><input name="email" type="email" defaultValue={initial?.email || ""} /></Field></div>
+      <Field label="Notes (optional)"><textarea name="notes" rows={3} maxLength={1000} defaultValue={initial?.notes || ""} /></Field>
+      <p className="form-help">Agents can be made inactive but are never deleted, so historical commission reports remain complete.</p>
+      <FormButtons label="Save agent" close={close} />
     </form>
   </Modal>;
 }

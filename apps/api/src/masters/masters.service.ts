@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
-import type { Customer, MasterData, Port, SaveBranch, SaveCustomer, SavePort, SaveService, SaveTaxRate, SaveVendor, Vendor } from "@transwave/contracts";
+import type { Agent, Customer, MasterData, Port, SaveAgent, SaveBranch, SaveCustomer, SavePort, SaveService, SaveTaxRate, SaveVendor, Vendor } from "@transwave/contracts";
 import type { Database, TransWaveDatabaseClient } from "@transwave/database";
 import { requireData, throwDatabaseError } from "../common/database-error.js";
 import { decimal } from "../common/format.js";
@@ -9,34 +9,56 @@ type CustomerRow = Database["public"]["Tables"]["customers"]["Row"];
 type PortRow = Database["public"]["Tables"]["ports"]["Row"];
 type ServiceRow = Database["public"]["Tables"]["services"]["Row"];
 type VendorRow = Database["public"]["Tables"]["vendors"]["Row"];
+type AgentRow = Database["public"]["Tables"]["agents"]["Row"];
 const mapCustomer = (row: CustomerRow): Customer => ({ id: row.id, code: row.customer_code, name: row.company_name, trn: row.trn, vatNumber: row.vat_number, email: row.email, phone: row.phone, billingAddress: row.billing_address, defaultCurrency: row.default_currency, paymentTermsDays: row.payment_terms_days, active: row.active });
 const mapPort = (row: PortRow, companyId: string): Port => ({ id: row.id, unLocode: row.un_locode?.trim() || null, name: row.name, countryCode: row.country_code.trim(), active: row.active, editable: row.company_id === companyId });
 const mapService = (row: ServiceRow) => ({ id: row.id, code: row.code, name: row.name, defaultUom: row.default_uom, defaultCurrency: row.default_currency, defaultTaxRateId: row.default_tax_rate_id, active: row.active });
 const mapVendor = (row: VendorRow): Vendor => ({ id: row.id, code: row.vendor_code, name: row.legal_name, trn: row.trn, email: row.email, phone: row.phone, address: row.address, defaultCurrency: row.default_currency.trim(), paymentTermsDays: row.payment_terms_days, active: row.active });
+const mapAgent = (row: AgentRow): Agent => ({ id: row.id, name: row.name, email: row.email, phone: row.phone, notes: row.notes, active: row.active });
 
 @Injectable()
 export class MastersService {
   async list(database: TransWaveDatabaseClient, userId: string): Promise<MasterData> {
     const tenant = await resolveTenant(database, userId);
-    const [customers, vendors, ports, services, taxRates, branches, currencies] = await Promise.all([
+    const [customers, vendors, agents, ports, services, taxRates, branches, currencies] = await Promise.all([
       database.from("customers").select("*").order("company_name"),
       database.from("vendors").select("*").order("legal_name"),
+      database.from("agents").select("*").order("name"),
       database.from("ports").select("*").order("name"),
       database.from("services").select("*").order("name"),
       database.from("tax_rates").select("id, code, category, rate, effective_from, effective_to").order("rate"),
       database.from("branches").select("id, code, name, emirate, address, trn, active").order("code"),
       database.from("currencies").select("code").order("code")
     ]);
-    for (const result of [customers, vendors, ports, services, taxRates, branches, currencies]) if (result.error) throwDatabaseError(result.error);
+    for (const result of [customers, vendors, agents, ports, services, taxRates, branches, currencies]) if (result.error) throwDatabaseError(result.error);
     return {
       customers: (customers.data ?? []).map(mapCustomer),
       vendors: (vendors.data ?? []).map(mapVendor),
+      agents: (agents.data ?? []).map(mapAgent),
       ports: (ports.data ?? []).map(row => mapPort(row, tenant.companyId)),
       services: (services.data ?? []).map(mapService),
       taxRates: (taxRates.data ?? []).map(row => ({ id: row.id, code: row.code, category: row.category, rate: decimal(row.rate), effectiveFrom: row.effective_from, effectiveTo: row.effective_to })),
       branches: branches.data ?? [],
       currencies: (currencies.data ?? []).map(row => row.code.trim())
     };
+  }
+
+  async createAgent(database: TransWaveDatabaseClient, userId: string, input: SaveAgent) {
+    const tenant = await requireTenantRole(database, userId, ["OWNER", "ADMIN", "OPERATIONS", "FINANCE"]);
+    const result = await database.from("agents").insert({ company_id: tenant.companyId, name: input.name, email: input.email, phone: input.phone, notes: input.notes, active: input.active }).select("*").single();
+    return mapAgent(requireData(result.data, result.error, "Agent was not created"));
+  }
+
+  async updateAgent(database: TransWaveDatabaseClient, userId: string, id: string, input: Partial<SaveAgent>) {
+    const tenant = await requireTenantRole(database, userId, ["OWNER", "ADMIN", "OPERATIONS", "FINANCE"]);
+    const values: Database["public"]["Tables"]["agents"]["Update"] = {};
+    if (input.name !== undefined) values.name = input.name;
+    if (input.email !== undefined) values.email = input.email;
+    if (input.phone !== undefined) values.phone = input.phone;
+    if (input.notes !== undefined) values.notes = input.notes;
+    if (input.active !== undefined) values.active = input.active;
+    const result = await database.from("agents").update(values).eq("id", id).eq("company_id", tenant.companyId).select("*").maybeSingle();
+    return mapAgent(requireData(result.data, result.error, "Agent not found"));
   }
 
   async createVendor(database: TransWaveDatabaseClient, userId: string, input: SaveVendor) {

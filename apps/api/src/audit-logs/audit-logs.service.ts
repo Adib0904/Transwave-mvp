@@ -51,13 +51,13 @@ export class AuditLogsService {
       jobs: ["job", "shipments", "job_services", "containers", "job_charges"],
       invoices: ["invoice", "invoice_lines"],
       costs: ["vendor_bill", "vendor_bills", "vendor_bill_lines", "vendors"],
-      masters: ["branches", "tax_rates", "services", "ports"],
+      masters: ["branches", "tax_rates", "services", "ports", "agents"],
       auth: ["auth"],
     };
     const category = filters.entityType ? categoryTypes[filters.entityType] : undefined;
     if (category) query = query.in("entity_type", category);
     else if (filters.entityType === "other") {
-      query = query.not("entity_type", "in", '("job","shipments","job_services","containers","job_charges","invoice","invoice_lines","vendor_bill","vendor_bills","vendor_bill_lines","vendors","branches","tax_rates","services","ports","auth")');
+      query = query.not("entity_type", "in", '("job","shipments","job_services","containers","job_charges","invoice","invoice_lines","vendor_bill","vendor_bills","vendor_bill_lines","vendors","branches","tax_rates","services","ports","agents","auth")');
     } else if (filters.entityType && filters.entityType !== "all") {
       query = query.eq("entity_type", filters.entityType);
     }

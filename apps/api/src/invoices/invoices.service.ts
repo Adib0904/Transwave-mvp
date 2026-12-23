@@ -35,7 +35,7 @@ export class InvoicesService {
           selling_price_per_container_aed: line.sellingPricePerContainerAed === null ? null : Number(line.sellingPricePerContainerAed),
         })) as unknown as Json,
         p_agents: input.agents.map((agent) => ({
-          agent_name: agent.agentName,
+          agent_id: agent.agentId,
           commission_per_container_aed: Number(agent.commissionPerContainerAed),
         })) as unknown as Json,
       });
@@ -79,12 +79,12 @@ export class InvoicesService {
     if (linesResult.error) throwDatabaseError(linesResult.error);
     const lineIds = (linesResult.data ?? []).map((line) => line.id);
     const detailsResult = lineIds.length
-      ? await database.from("invoice_line_profit_details").select("invoice_line_id, agent_name_snapshot, buying_cost_per_container_aed, selling_price_per_container_aed, commission_per_container_aed, commission_quantity").in("invoice_line_id", lineIds)
+      ? await database.from("invoice_line_profit_details").select("invoice_line_id, agent_id, agent_name_snapshot, buying_cost_per_container_aed, selling_price_per_container_aed, commission_per_container_aed, commission_quantity").in("invoice_line_id", lineIds)
       : { data: [], error: null };
     if (detailsResult.error) throwDatabaseError(detailsResult.error);
     const detailsByLine = new Map((detailsResult.data ?? []).map((detail) => [detail.invoice_line_id, detail]));
     const agentCommissionResult = lineIds.length
-      ? await database.from("invoice_line_agent_commissions").select("invoice_line_id, agent_name_snapshot, commission_per_container_aed").in("invoice_line_id", lineIds)
+      ? await database.from("invoice_line_agent_commissions").select("invoice_line_id, agent_id, agent_name_snapshot, commission_per_container_aed").in("invoice_line_id", lineIds)
       : { data: [], error: null };
     if (agentCommissionResult.error) throwDatabaseError(agentCommissionResult.error);
     const agentCommissionsByLine = new Map<string, NonNullable<typeof agentCommissionResult.data>>();
@@ -101,10 +101,10 @@ export class InvoicesService {
     const vendorBillIds = (vendorBillsResult.data ?? []).map((bill) => bill.id);
     const vendorLinesResult = vendorBillIds.length ? await database.from("vendor_bill_lines").select("vendor_bill_id, total_amount_aed").in("vendor_bill_id", vendorBillIds).order("vendor_bill_id", { ascending: true }).order("line_number", { ascending: true }) : { data: [], error: null };
     if (vendorLinesResult.error) throwDatabaseError(vendorLinesResult.error);
-    const agents = [...new Set([
-      ...(detailsResult.data ?? []).map((detail) => detail.agent_name_snapshot?.trim()),
-      ...(agentCommissionResult.data ?? []).map((detail) => detail.agent_name_snapshot.trim()),
-    ].filter((name): name is string => Boolean(name)))].sort((left, right) => left.localeCompare(right));
+    const agentsResult = await database.from("agents").select("id, name, active").eq("company_id", tenant.companyId).order("name");
+    if (agentsResult.error) throwDatabaseError(agentsResult.error);
+    const agents = agentsResult.data ?? [];
+    const agentById = new Map(agents.map((entry) => [entry.id, entry]));
     const rows = invoices.map((invoice) => {
       const lines = (linesResult.data ?? []).filter((line) => line.invoice_id === invoice.id);
       const containerLines = lines.filter((line) => line.uom_snapshot.trim().toUpperCase() === "CNT");
@@ -113,16 +113,20 @@ export class InvoicesService {
       const commissionLines = allocatedLines.length ? allocatedLines : containerLines;
       const recorded = commissionLines.length > 0 && commissionLines.every((line) => detailsByLine.has(line.id));
       const legacyQuantity = containerLines.reduce((sum, line) => sum + Number(line.quantity), 0);
-      const agentAmounts = new Map<string, number>();
+      const agentAmounts = new Map<string, { agentId: string | null; agentName: string; commissionAed: number }>();
       let commission = 0;
       for (const line of commissionLines) {
         const detail = detailsByLine.get(line.id);
         const quantity = detail?.commission_quantity ?? (legacyQuantity ? Number(line.quantity) / legacyQuantity * containerCount : 0);
         if (!quantity) continue;
         const saved = agentCommissionsByLine.get(line.id) ?? [];
-        const entries = saved.length ? saved : detail?.agent_name_snapshot ? [{ agent_name_snapshot: detail.agent_name_snapshot, commission_per_container_aed: detail.commission_per_container_aed }] : [];
+        const entries = saved.length ? saved : detail?.agent_name_snapshot ? [{ agent_id: detail.agent_id ?? null, agent_name_snapshot: detail.agent_name_snapshot, commission_per_container_aed: detail.commission_per_container_aed }] : [];
         commission += (entries.length ? entries.reduce((sum, entry) => sum + Number(entry.commission_per_container_aed), 0) : Number(detail?.commission_per_container_aed ?? 0)) * quantity;
-        for (const entry of entries) agentAmounts.set(entry.agent_name_snapshot, (agentAmounts.get(entry.agent_name_snapshot) ?? 0) + Number(entry.commission_per_container_aed) * quantity);
+        for (const entry of entries) {
+          const key = entry.agent_id ?? `legacy:${entry.agent_name_snapshot.trim().toLocaleLowerCase()}`;
+          const current = agentAmounts.get(key);
+          agentAmounts.set(key, { agentId: entry.agent_id ?? null, agentName: entry.agent_name_snapshot, commissionAed: (current?.commissionAed ?? 0) + Number(entry.commission_per_container_aed) * quantity });
+        }
       }
       const linkedBills = billsByInvoice.get(invoice.id) ?? [];
       const linkedIds = new Set(linkedBills.map((bill) => bill.id));
@@ -130,16 +134,16 @@ export class InvoicesService {
       const vendorTotal = linkedBills.length && linkedBills.every((bill) => vendorLines.some((line) => line.vendor_bill_id === bill.id)) && vendorLines.every((line) => line.total_amount_aed !== null)
         ? vendorLines.reduce((sum, line) => sum + Number(line.total_amount_aed), 0) : null;
       const financials = invoiceProfitTotals(Number(invoice.total_aed), vendorTotal, recorded ? Number(money(commission)) : null);
-      const invoiceAgents = [...agentAmounts.keys()].sort((left, right) => left.localeCompare(right));
+      const invoiceAgents = [...agentAmounts.values()].sort((left, right) => left.agentName.localeCompare(right.agentName));
       return {
         invoiceId: invoice.id,
         invoiceNumber: invoice.invoice_number ?? invoice.draft_reference,
         vendorInvoiceNumbers: linkedBills.map((bill) => bill.vendor_invoice_number),
         invoiceDate: invoice.invoice_date!,
         customerName: invoice.customer_name_snapshot,
-        agentName: invoiceAgents.join(", ") || null,
-        agentNames: invoiceAgents,
-        agentCommissions: invoiceAgents.map((name) => ({ agentName: name, commissionAed: money(agentAmounts.get(name)!) })),
+        agentName: invoiceAgents.map((entry) => entry.agentName).join(", ") || null,
+        agentNames: invoiceAgents.map((entry) => entry.agentName),
+        agentCommissions: invoiceAgents.map((entry) => ({ agentId: entry.agentId, agentName: entry.agentName, commissionAed: money(entry.commissionAed) })),
         containerCount,
         buyingCostAed: vendorTotal === null ? null : money(vendorTotal),
         salesRevenueAed: money(Number(invoice.total_aed)),
@@ -151,14 +155,21 @@ export class InvoicesService {
     }).filter((row) => {
       if (agent === "__unrecorded__") return row.commissionAed === null;
       if (agent === "__none__") return row.commissionAed !== null && row.agentNames.length === 0;
-      return !agent || row.agentNames.some((name) => name.toLocaleLowerCase() === agent.toLocaleLowerCase());
+      return !agent || row.agentCommissions.some((entry) => entry.agentId === agent || entry.agentName.toLocaleLowerCase() === agent.toLocaleLowerCase());
     });
     const sumOrNull = (values: (string | null)[]) => values.some((value) => value === null) ? null : money(values.reduce<number>((sum, value) => sum + Number(value), 0));
     const sumKnown = (values: (string | null)[]) => money(values.reduce<number>((sum, value) => sum + Number(value ?? 0), 0));
-    const byAgent = new Map<string, typeof rows>();
+    const selectedAgentCommission = (row: (typeof rows)[number]) => agent && !agent.startsWith("__")
+      ? row.agentCommissions.find((entry) => entry.agentId === agent || entry.agentName.toLocaleLowerCase() === agent.toLocaleLowerCase())?.commissionAed ?? "0.00"
+      : row.commissionAed;
+    const byAgent = new Map<string, { agentId: string | null; agentName: string; rows: typeof rows }>();
     for (const row of rows) {
-      const groups = row.agentNames.length ? row.agentNames : row.commissionAed === null ? [] : ["No agent"];
-      for (const group of groups) byAgent.set(group, [...(byAgent.get(group) ?? []), row]);
+      const groups = row.agentCommissions.length ? row.agentCommissions.map((entry) => ({ agentId: entry.agentId, agentName: (entry.agentId && agentById.get(entry.agentId)?.name) || entry.agentName })) : row.commissionAed === null ? [] : [{ agentId: null, agentName: "No agent" }];
+      for (const group of groups) {
+        const key = group.agentId ?? `legacy:${group.agentName.toLocaleLowerCase()}`;
+        const current = byAgent.get(key);
+        byAgent.set(key, { ...group, rows: [...(current?.rows ?? []), row] });
+      }
     }
     return {
       agents,
@@ -168,17 +179,18 @@ export class InvoicesService {
         buyingCostAed: sumKnown(rows.map((row) => row.buyingCostAed)),
         salesRevenueAed: sumKnown(rows.map((row) => row.salesRevenueAed)),
         grossProfitAed: sumKnown(rows.map((row) => row.grossProfitAed)),
-        commissionAed: sumKnown(rows.map((row) => row.commissionAed)),
+        commissionAed: sumKnown(rows.map(selectedAgentCommission)),
         companyPureProfitAed: sumKnown(rows.map((row) => row.companyPureProfitAed)),
         unrecordedInvoiceCount: rows.filter((row) => row.commissionAed === null).length,
         incompleteBuyingCostInvoiceCount: rows.filter((row) => row.buyingCostAed === null).length,
         incompleteCommissionInvoiceCount: rows.filter((row) => row.commissionAed === null).length,
       },
-      byAgent: [...byAgent.entries()].map(([agentName, agentRows]) => ({
+      byAgent: [...byAgent.values()].map(({ agentId, agentName, rows: agentRows }) => ({
+        agentId,
         agentName,
         invoiceCount: agentRows.length,
         containerCount: agentRows.reduce((sum, row) => sum + row.containerCount, 0),
-        commissionAed: sumOrNull(agentRows.map((row) => row.agentCommissions.find((entry) => entry.agentName === agentName)?.commissionAed ?? "0.00")),
+        commissionAed: sumOrNull(agentRows.map((row) => row.agentCommissions.find((entry) => agentId ? entry.agentId === agentId : entry.agentId === null && entry.agentName === agentName)?.commissionAed ?? "0.00")),
         companyPureProfitAed: sumOrNull(agentRows.map((row) => row.companyPureProfitAed)),
       })).sort((left, right) => left.agentName.localeCompare(right.agentName)),
     };
@@ -279,12 +291,12 @@ export class InvoicesService {
     }
     const lineIds = (lines ?? []).map((line) => line.id);
     const detailsResult = lineIds.length
-      ? await database.from("invoice_line_profit_details").select("invoice_line_id, agent_name_snapshot, buying_cost_per_container_aed, selling_price_per_container_aed, commission_per_container_aed, commission_quantity").in("invoice_line_id", lineIds)
+      ? await database.from("invoice_line_profit_details").select("invoice_line_id, agent_id, agent_name_snapshot, buying_cost_per_container_aed, selling_price_per_container_aed, commission_per_container_aed, commission_quantity").in("invoice_line_id", lineIds)
       : { data: [], error: null };
     if (detailsResult.error) throwDatabaseError(detailsResult.error);
     const detailsByLine = new Map((detailsResult.data ?? []).map((detail) => [detail.invoice_line_id, detail]));
     const agentCommissionResult = lineIds.length
-      ? await database.from("invoice_line_agent_commissions").select("invoice_line_id, agent_name_snapshot, commission_per_container_aed").in("invoice_line_id", lineIds)
+      ? await database.from("invoice_line_agent_commissions").select("invoice_line_id, agent_id, agent_name_snapshot, commission_per_container_aed").in("invoice_line_id", lineIds)
       : { data: [], error: null };
     if (agentCommissionResult.error) throwDatabaseError(agentCommissionResult.error);
     const agentCommissionsByLine = new Map<string, typeof agentCommissionResult.data>();
@@ -304,11 +316,11 @@ export class InvoicesService {
     const orderedLines = [...invoice.lines].sort((left, right) => left.line_number - right.line_number);
     const lineIds = orderedLines.map((line) => line.id);
     const detailsResult = lineIds.length
-      ? await database.from("invoice_line_profit_details").select("invoice_line_id, agent_name_snapshot, buying_cost_per_container_aed, selling_price_per_container_aed, commission_per_container_aed, commission_quantity").in("invoice_line_id", lineIds)
+      ? await database.from("invoice_line_profit_details").select("invoice_line_id, agent_id, agent_name_snapshot, buying_cost_per_container_aed, selling_price_per_container_aed, commission_per_container_aed, commission_quantity").in("invoice_line_id", lineIds)
       : { data: [], error: null };
     if (detailsResult.error) throwDatabaseError(detailsResult.error);
     const agentCommissionResult = lineIds.length
-      ? await database.from("invoice_line_agent_commissions").select("invoice_line_id, agent_name_snapshot, commission_per_container_aed").in("invoice_line_id", lineIds)
+      ? await database.from("invoice_line_agent_commissions").select("invoice_line_id, agent_id, agent_name_snapshot, commission_per_container_aed").in("invoice_line_id", lineIds)
       : { data: [], error: null };
     if (agentCommissionResult.error) throwDatabaseError(agentCommissionResult.error);
     const agentCommissionsByLine = new Map<string, typeof agentCommissionResult.data>();
@@ -410,8 +422,8 @@ export class InvoicesService {
   private toInvoice(
     invoice: InvoiceRow,
     lines: InvoiceLineRow[],
-    detailsByLine = new Map<string, { agent_name_snapshot: string | null; buying_cost_per_container_aed: number | null; selling_price_per_container_aed: number | null; commission_per_container_aed: number; commission_quantity?: number | null }>(),
-    agentCommissionsByLine = new Map<string, { invoice_line_id: string; agent_name_snapshot: string; commission_per_container_aed: number }[]>(),
+    detailsByLine = new Map<string, { agent_id?: string | null; agent_name_snapshot: string | null; buying_cost_per_container_aed: number | null; selling_price_per_container_aed: number | null; commission_per_container_aed: number; commission_quantity?: number | null }>(),
+    agentCommissionsByLine = new Map<string, { invoice_line_id: string; agent_id: string | null; agent_name_snapshot: string; commission_per_container_aed: number }[]>(),
   ): Invoice {
     const containers = containerSchema.array().safeParse(invoice.containers_snapshot);
     return {
@@ -492,7 +504,7 @@ export class InvoicesService {
           buyingCostPerContainerAed: detailsByLine.get(line.id)!.buying_cost_per_container_aed === null ? null : money(detailsByLine.get(line.id)!.buying_cost_per_container_aed!),
           sellingPricePerContainerAed: detailsByLine.get(line.id)!.selling_price_per_container_aed === null ? null : money(detailsByLine.get(line.id)!.selling_price_per_container_aed!),
           commissionPerContainerAed: money((agentCommissionsByLine.get(line.id) ?? []).reduce((sum, entry) => sum + Number(entry.commission_per_container_aed), agentCommissionsByLine.get(line.id)?.length ? 0 : Number(detailsByLine.get(line.id)!.commission_per_container_aed))),
-          agentCommissions: (agentCommissionsByLine.get(line.id) ?? (detailsByLine.get(line.id)?.agent_name_snapshot ? [{ invoice_line_id: line.id, agent_name_snapshot: detailsByLine.get(line.id)!.agent_name_snapshot!, commission_per_container_aed: detailsByLine.get(line.id)!.commission_per_container_aed }] : [])).map((entry) => ({ agentName: entry.agent_name_snapshot, commissionPerContainerAed: money(entry.commission_per_container_aed) })),
+          agentCommissions: (agentCommissionsByLine.get(line.id) ?? (detailsByLine.get(line.id)?.agent_name_snapshot ? [{ invoice_line_id: line.id, agent_id: detailsByLine.get(line.id)!.agent_id ?? null, agent_name_snapshot: detailsByLine.get(line.id)!.agent_name_snapshot!, commission_per_container_aed: detailsByLine.get(line.id)!.commission_per_container_aed }] : [])).map((entry) => ({ agentId: entry.agent_id, agentName: entry.agent_name_snapshot, commissionPerContainerAed: money(entry.commission_per_container_aed) })),
         } : null,
       })),
       subtotal: money(invoice.subtotal_aed),
