@@ -119,7 +119,7 @@ export const saveCustomerSchema = z.object({
   phone: z.string().trim().max(32).nullable().default(null),
   billingAddress: z.string().trim().max(500).nullable().default(null),
   defaultCurrency: currencySchema.default("USD"),
-  paymentTermsDays: z.number().int().min(0).max(365).default(30),
+  paymentTermsDays: z.number().int().min(0).max(365).default(0),
   active: z.boolean().default(true),
 });
 
@@ -134,6 +134,23 @@ export const vendorSchema = z.object({
   defaultCurrency: currencySchema,
   paymentTermsDays: z.number().int().nonnegative(),
   active: z.boolean(),
+});
+
+export const agentSchema = z.object({
+  id: uuidSchema,
+  name: z.string(),
+  email: z.string().nullable(),
+  phone: z.string().nullable(),
+  notes: z.string().nullable(),
+  active: z.boolean(),
+});
+
+export const saveAgentSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  email: z.union([z.string().trim().email(), z.literal(""), z.null()]).transform((value) => value || null),
+  phone: z.string().trim().max(32).nullable().default(null),
+  notes: z.string().trim().max(1000).nullable().default(null),
+  active: z.boolean().default(true),
 });
 
 export const saveVendorSchema = z.object({
@@ -230,6 +247,7 @@ export const serviceSchema = z.object({
 export const masterDataSchema = z.object({
   customers: z.array(customerSchema),
   vendors: z.array(vendorSchema),
+  agents: z.array(agentSchema),
   ports: z.array(portSchema),
   services: z.array(
     serviceSchema.extend({
@@ -503,7 +521,7 @@ export const invoiceLineSchema = z.object({
     sellingPricePerContainerAed: moneySchema.nullable(),
     commissionPerContainerAed: moneySchema,
     commissionQuantity: z.number().nonnegative().nullable().optional(),
-    agentCommissions: z.array(z.object({ agentName: z.string(), commissionPerContainerAed: moneySchema })).default([]),
+    agentCommissions: z.array(z.object({ agentId: uuidSchema.nullable(), agentName: z.string(), commissionPerContainerAed: moneySchema })).default([]),
   }).nullable(),
 });
 
@@ -594,7 +612,7 @@ export const updateInvoiceLineSchema = z
 export const invoiceProfitInputSchema = z.object({
   agentName: z.string().trim().max(160).nullable().default(null),
   agents: z.array(z.object({
-    agentName: z.string().trim().min(1).max(160),
+    agentId: uuidSchema,
     commissionPerContainerAed: moneySchema,
   })).max(25).optional(),
   lines: z.array(z.object({
@@ -607,8 +625,8 @@ export const invoiceProfitInputSchema = z.object({
   if (!value.agents && !value.agentName && value.lines.some((line) => Number(line.commissionPerContainerAed) > 0)) {
     context.addIssue({ code: "custom", path: ["agentName"], message: "Select an agent for a non-zero commission" });
   }
-  const names = (value.agents ?? []).map((agent) => agent.agentName.toLocaleLowerCase());
-  if (new Set(names).size !== names.length) context.addIssue({ code: "custom", path: ["agents"], message: "Each agent can only be added once" });
+  const ids = (value.agents ?? []).map((agent) => agent.agentId);
+  if (new Set(ids).size !== ids.length) context.addIssue({ code: "custom", path: ["agents"], message: "Each agent can only be added once" });
 });
 
 export const invoiceProfitReportRowSchema = z.object({
@@ -619,7 +637,7 @@ export const invoiceProfitReportRowSchema = z.object({
   customerName: z.string(),
   agentName: z.string().nullable(),
   agentNames: z.array(z.string()),
-  agentCommissions: z.array(z.object({ agentName: z.string(), commissionAed: moneySchema })),
+  agentCommissions: z.array(z.object({ agentId: uuidSchema.nullable(), agentName: z.string(), commissionAed: moneySchema })),
   containerCount: z.number().nonnegative(),
   buyingCostAed: moneySchema.nullable(),
   salesRevenueAed: moneySchema,
@@ -642,10 +660,10 @@ export const invoiceProfitReportRowSchema = z.object({
   })),
 });
 export const invoiceProfitReportSchema = z.object({
-  agents: z.array(z.string()),
+  agents: z.array(agentSchema.pick({ id: true, name: true, active: true })),
   items: z.array(invoiceProfitReportRowSchema),
   totals: z.object({ containerCount: z.number().nonnegative(), buyingCostAed: moneySchema, salesRevenueAed: moneySchema, grossProfitAed: signedMoneySchema, commissionAed: moneySchema, companyPureProfitAed: signedMoneySchema, unrecordedInvoiceCount: z.number().int().nonnegative(), incompleteBuyingCostInvoiceCount: z.number().int().nonnegative(), incompleteCommissionInvoiceCount: z.number().int().nonnegative() }),
-  byAgent: z.array(z.object({ agentName: z.string(), invoiceCount: z.number().int().nonnegative(), containerCount: z.number().nonnegative(), commissionAed: moneySchema.nullable(), companyPureProfitAed: signedMoneySchema.nullable() })),
+  byAgent: z.array(z.object({ agentId: uuidSchema.nullable(), agentName: z.string(), invoiceCount: z.number().int().nonnegative(), containerCount: z.number().nonnegative(), commissionAed: moneySchema.nullable(), companyPureProfitAed: signedMoneySchema.nullable() })),
 });
 
 export const updateInvoiceSchema = z.object({
@@ -812,10 +830,12 @@ export type CreateManagedUser = z.infer<typeof createManagedUserSchema>;
 export type UpdateManagedUser = z.infer<typeof updateManagedUserSchema>;
 export type Customer = z.infer<typeof customerSchema>;
 export type Vendor = z.infer<typeof vendorSchema>;
+export type Agent = z.infer<typeof agentSchema>;
 export type Port = z.infer<typeof portSchema>;
 export type MasterData = z.infer<typeof masterDataSchema>;
 export type SaveCustomer = z.infer<typeof saveCustomerSchema>;
 export type SaveVendor = z.infer<typeof saveVendorSchema>;
+export type SaveAgent = z.infer<typeof saveAgentSchema>;
 export type SavePort = z.infer<typeof savePortSchema>;
 export type SaveService = z.infer<typeof saveServiceSchema>;
 export type SaveTaxRate = z.infer<typeof saveTaxRateSchema>;
