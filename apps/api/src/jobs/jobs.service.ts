@@ -18,27 +18,8 @@ type CreateJobArgs =
 type UpdateJobArgs =
   Database["public"]["Functions"]["update_job_with_details"]["Args"];
 
-export function isFullyIssuedJob(
-  jobId: string,
-  charges: Array<{ id: string; job_id: string }>,
-  invoiceLines: Array<{ job_charge_id: string; invoice_id: string }>,
-  invoices: Array<{ id: string; status: string }>,
-): boolean {
-  const jobCharges = charges.filter((charge) => charge.job_id === jobId);
-  if (!jobCharges.length) return false;
-
-  const issuedInvoiceIds = new Set(
-    invoices
-      .filter((invoice) => invoice.status === "ISSUED")
-      .map((invoice) => invoice.id),
-  );
-  return jobCharges.every((charge) =>
-    invoiceLines.some(
-      (line) =>
-        line.job_charge_id === charge.id &&
-        issuedInvoiceIds.has(line.invoice_id),
-    ),
-  );
+export function isFullyIssuedJob(charges: ReadonlyArray<{ invoiceStatus: string | null }>): boolean {
+  return charges.length > 0 && charges.every((charge) => charge.invoiceStatus === "ISSUED");
 }
 
 @Injectable()
@@ -190,97 +171,45 @@ export class JobsService {
   }
 
   async list(database: TransWaveDatabaseClient): Promise<JobSummary[]> {
-    const { data: jobs, error } = await database
-      .from("jobs")
-      .select("*")
-      .order("opened_at", { ascending: false });
-    if (error) throwDatabaseError(error);
-    if (!jobs?.length) return [];
-
-    const customerIds = [...new Set(jobs.map((job) => job.customer_id))];
-    const jobIds = jobs.map((job) => job.id);
-    const [
-      { data: customers, error: customersError },
-      { data: shipments, error: shipmentsError },
-      { data: charges, error: chargesError },
-    ] = await Promise.all([
-      database
-        .from("customers")
-        .select("id, company_name")
-        .in("id", customerIds),
-      database
-        .from("shipments")
-        .select(
-          "job_id, port_of_loading_id, port_of_discharge_id, transshipment_port_id, hbl, mbl",
-        )
-        .in("job_id", jobIds),
-      database.from("job_charges").select("id, job_id").in("job_id", jobIds),
-    ]);
-    if (customersError) throwDatabaseError(customersError);
-    if (shipmentsError) throwDatabaseError(shipmentsError);
-    if (chargesError) throwDatabaseError(chargesError);
-
-    const chargeIds = (charges ?? []).map((charge) => charge.id);
-    const portIds = [
-      ...new Set(
-        (shipments ?? [])
-          .flatMap((shipment) => [
-            shipment.port_of_loading_id,
-            shipment.port_of_discharge_id,
-            shipment.transshipment_port_id,
-          ])
-          .filter((id): id is string => Boolean(id)),
-      ),
-    ];
-    const [invoiceLinesResult, portsResult] = await Promise.all([
-      chargeIds.length
-        ? database.from("invoice_lines").select("job_charge_id, invoice_id").in("job_charge_id", chargeIds)
-        : Promise.resolve({ data: [], error: null }),
-      portIds.length
-        ? database.from("ports").select("id, name").in("id", portIds)
-        : Promise.resolve({ data: [], error: null }),
-    ]);
-    if (invoiceLinesResult.error) throwDatabaseError(invoiceLinesResult.error);
-    if (portsResult.error) throwDatabaseError(portsResult.error);
-
-    const invoiceIds = [
-      ...new Set(
-        (invoiceLinesResult.data ?? []).map((line) => line.invoice_id),
-      ),
-    ];
-    const invoicesResult = invoiceIds.length
-      ? await database
-          .from("invoices")
-          .select("id, status")
-          .in("id", invoiceIds)
-      : { data: [], error: null };
-    if (invoicesResult.error) throwDatabaseError(invoicesResult.error);
-
-    const chargesByJob = new Map<string, string[]>();
-    for (const charge of charges ?? []) {
-      const jobChargeIds = chargesByJob.get(charge.job_id) ?? [];
-      jobChargeIds.push(charge.id);
-      chargesByJob.set(charge.job_id, jobChargeIds);
+    const result: JobSummary[] = [];
+    // Page jobs with their charges together so the row limit cannot cut off
+    // the history or leave a partially loaded set of charges for a job.
+    const pageSize = 200;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await database.from("jobs")
+        .select(`
+          *, customer:customers!jobs_customer_id_company_id_fkey(company_name),
+          shipments!shipments_job_id_company_id_fkey(
+            port_of_loading_id, port_of_discharge_id, transshipment_port_id, hbl, mbl,
+            loading:ports!shipments_port_of_loading_id_fkey(name),
+            discharge:ports!shipments_port_of_discharge_id_fkey(name),
+            transfer:ports!shipments_transshipment_port_id_fkey(name)
+          ),
+          job_charges!job_charges_job_id_company_id_fkey(
+            invoice_lines!invoice_lines_job_charge_id_company_id_fkey(
+              invoice:invoices!invoice_lines_invoice_id_company_id_fkey(status)
+            )
+          )
+        `)
+        .order("opened_at", { ascending: false })
+        .order("id")
+        .range(offset, offset + pageSize - 1);
+      if (error) throwDatabaseError(error);
+      if (!data?.length) break;
+      for (const job of data) {
+        const shipment = job.shipments[0];
+        const charges = job.job_charges.map((charge) => ({
+          invoiceStatus: charge.invoice_lines[0]?.invoice?.status ?? null,
+        }));
+        result.push({
+          ...this.toSummary(job, job.customer?.company_name, shipment,
+            shipment?.loading?.name, shipment?.discharge?.name, shipment?.transfer?.name),
+          fullyInvoiced: isFullyIssuedJob(charges),
+        });
+      }
+      if (data.length < pageSize) break;
     }
-    const issuedInvoiceIds = new Set((invoicesResult.data ?? []).filter((invoice) => invoice.status === "ISSUED").map((invoice) => invoice.id));
-    const issuedChargeIds = new Set((invoiceLinesResult.data ?? []).filter((line) => issuedInvoiceIds.has(line.invoice_id)).map((line) => line.job_charge_id));
-    const activeJobs = jobs.filter((job) => {
-      const jobChargeIds = chargesByJob.get(job.id) ?? [];
-      return !jobChargeIds.length || !jobChargeIds.every((chargeId) => issuedChargeIds.has(chargeId));
-    });
-
-    const customersById = new Map(
-      (customers ?? []).map((customer) => [customer.id, customer.company_name]),
-    );
-    const shipmentsByJob = new Map(
-      (shipments ?? []).map((shipment) => [shipment.job_id, shipment]),
-    );
-    const portsById = new Map(
-      (portsResult.data ?? []).map((port) => [port.id, port.name]),
-    );
-    return activeJobs.map((job) =>
-      this.toSummary(job, customersById, shipmentsByJob, portsById),
-    );
+    return result;
   }
 
   async findOne(
@@ -393,10 +322,13 @@ export class JobsService {
     return {
       ...this.toSummary(
         job,
-        new Map([[customer.id, customer.company_name]]),
-        new Map([[shipment.job_id, shipment]]),
-        portsById,
+        customer.company_name,
+        shipment,
+        portsById.get(shipment.port_of_loading_id),
+        portsById.get(shipment.port_of_discharge_id),
+        shipment.transshipment_port_id ? portsById.get(shipment.transshipment_port_id) : undefined,
       ),
+      fullyInvoiced: isFullyIssuedJob(mappedCharges),
       customerId: customer.id,
       branchId: job.branch_id,
       polId: shipment.port_of_loading_id,
@@ -453,32 +385,20 @@ export class JobsService {
 
   private toSummary(
     job: JobRow,
-    customersById: Map<string, string>,
-    shipmentsByJob: Map<
-      string,
-      {
-        port_of_loading_id: string;
-        port_of_discharge_id: string;
-        transshipment_port_id: string | null;
-        hbl: string | null;
-        mbl: string | null;
-      }
-    >,
-    portsById: Map<string, string>,
-  ): JobSummary {
-    const shipment = shipmentsByJob.get(job.id);
+    customerName: string | undefined,
+    shipment: { transshipment_port_id: string | null; hbl: string | null; mbl: string | null } | undefined,
+    loadingPort: string | undefined,
+    dischargePort: string | undefined,
+    transferPort: string | undefined,
+  ): Omit<JobSummary, "fullyInvoiced"> {
     return {
       id: job.id,
       jobNumber: job.job_number,
-      customerName: customersById.get(job.customer_id) ?? "Unknown customer",
-      polName: shipment
-        ? (portsById.get(shipment.port_of_loading_id) ?? "Unknown port")
-        : "Not set",
-      podName: shipment
-        ? (portsById.get(shipment.port_of_discharge_id) ?? "Unknown port")
-        : "Not set",
+      customerName: customerName ?? "Unknown customer",
+      polName: shipment ? (loadingPort ?? "Unknown port") : "Not set",
+      podName: shipment ? (dischargePort ?? "Unknown port") : "Not set",
       transshipmentPortName: shipment?.transshipment_port_id
-        ? (portsById.get(shipment.transshipment_port_id) ?? "Unknown port")
+        ? (transferPort ?? "Unknown port")
         : null,
       transportMode: job.transport_mode,
       status: job.status,

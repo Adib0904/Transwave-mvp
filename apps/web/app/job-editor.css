@@ -19,6 +19,9 @@ body:has(.overlay){overflow:hidden}
 .container-edit-row{display:grid;grid-template-columns:2fr 1fr auto;gap:12px;align-items:center}
 .edit-error{color:#b42318}
 .job-form{display:grid;gap:14px}
+.job-history-controls{display:grid;gap:10px;margin-bottom:14px}
+.job-history-controls .dashboard-period-switch button{flex:1 1 auto;white-space:nowrap}
+.job-history-controls input{min-width:0;margin:0}
 .job-master-field{min-width:0}
 .job-master-field>label{margin-bottom:4px}
 .job-master-add{padding:6px 0;white-space:nowrap;font-size:12px}
