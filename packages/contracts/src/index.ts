@@ -295,6 +295,7 @@ export const chargeSchema = z.object({
 export const jobSummarySchema = z.object({
   id: uuidSchema,
   jobNumber: z.string(),
+  fullyInvoiced: z.boolean(),
   customerName: z.string(),
   polName: z.string(),
   podName: z.string(),

@@ -197,9 +197,9 @@ function ListPagination({ page, pageSize, total, onPage, onPageSize }: { page: n
     <label className="activity-page-size">Rows per page<select value={pageSize} onChange={(event) => onPageSize(Number(event.target.value))}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></label>
     <span>{(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}</span>
     <div className="activity-page-buttons">
-      <button className="soft compact" type="button" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button>
+      <button className="soft compact" type="button" aria-label="Previous page" disabled={page <= 1} onClick={() => onPage(page - 1)}><span className="page-word">Previous</span><span className="page-arrow" aria-hidden="true">‹</span></button>
       {visiblePages.map((number) => <button key={number} className={number === page ? "activity-page-current" : "soft compact"} type="button" aria-current={number === page ? "page" : undefined} onClick={() => onPage(number)}>{number}</button>)}
-      <button className="soft compact" type="button" disabled={page >= pageCount} onClick={() => onPage(page + 1)}>Next</button>
+      <button className="soft compact" type="button" aria-label="Next page" disabled={page >= pageCount} onClick={() => onPage(page + 1)}><span className="page-word">Next</span><span className="page-arrow" aria-hidden="true">›</span></button>
     </div>
   </div>;
 }
@@ -446,6 +446,13 @@ export function Workspace() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function updateJobCharges(job: JobDetail) {
+    setSelectedJob(job);
+    setJobs((current) => current.map((item) =>
+      item.id === job.id ? { ...item, fullyInvoiced: job.fullyInvoiced } : item,
+    ));
   }
 
   async function deleteJob(job: JobDetail) {
@@ -835,7 +842,7 @@ export function Workspace() {
         {busy && <div className="progress" />}
         {page === "Dashboard" && (
           <Dashboard
-            jobs={jobs}
+            jobs={jobs.filter((job) => !job.fullyInvoiced)}
             invoices={invoices}
             viewStateKey={`transwave:${user.userId}:dashboard`}
             onJob={openJob}
@@ -891,7 +898,7 @@ export function Workspace() {
             onRemoveCharge={(id) =>
               void confirmAction({ title: "Delete charge?", message: "This job charge will be permanently deleted.", confirmLabel: "Delete charge", danger: true },
                 () => api.removeCharge(session, selectedJob!.id, id),
-                setSelectedJob,
+                updateJobCharges,
                 selectedJob!.charges.some((charge) => charge.id === id && charge.invoiceStatus === "DRAFT") ? ["invoices"] : [],
               )
             }
@@ -1028,7 +1035,11 @@ export function Workspace() {
               selectedInvoice &&
               void act(
                 () => api.issueInvoice(session, selectedInvoice.id),
-                setSelectedInvoice,
+                (issued) => {
+                  setSelectedInvoice(issued);
+                  loadedScopes.current.delete("jobs");
+                  setSelectedJob((job) => job?.id === issued.jobId ? null : job);
+                },
                 ["invoices"],
               )
             }
@@ -1192,7 +1203,7 @@ export function Workspace() {
             save={(input) =>
               chargeService.charge
                 ? confirmAction({ title: "Update charge?", message: `Save the revised ${chargeService.service.name} charge?`, confirmLabel: "Update charge" }, () => api.saveCharge(session, selectedJob.id, input), setSelectedJob, chargeService.charge.invoiceStatus === "DRAFT" ? ["invoices"] : [])
-                : act(() => api.saveCharge(session, selectedJob.id, input), setSelectedJob, [])
+                : act(() => api.saveCharge(session, selectedJob.id, input), updateJobCharges, [])
             }
           />
         </EditorSurface>
@@ -1635,6 +1646,22 @@ function Customers({
   );
 }
 
+function useScrollToLoadMore(hasMore: boolean, loadMore: () => void) {
+  const targetRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const target = targetRef.current;
+    if (!target || !hasMore || typeof IntersectionObserver === "undefined") return;
+    const panel = target.closest(".panel");
+    const root = panel && panel.scrollHeight > panel.clientHeight ? panel : null;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) loadMore();
+    }, { root, rootMargin: "0px 0px 240px 0px" });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, loadMore]);
+  return targetRef;
+}
+
 function Jobs(props: {
   viewStateKey: string;
   jobs: JobSummary[];
@@ -1654,17 +1681,48 @@ function Jobs(props: {
   detailOnly: boolean;
 }) {
   const { jobs, selected } = props;
-  const [pagination, setPagination] = usePersistedViewState(props.viewStateKey, { page: 1, pageSize: 10 });
-  const visibleJobs = jobs.slice((pagination.page - 1) * pagination.pageSize, pagination.page * pagination.pageSize);
-  useEffect(() => {
-    const lastPage = Math.max(1, Math.ceil(jobs.length / pagination.pageSize));
-    if (pagination.page > lastPage) setPagination((state) => ({ ...state, page: lastPage }));
-  }, [jobs.length, pagination.page, pagination.pageSize, setPagination]);
+  const [filters, setFilters, loaded] = usePersistedViewState(props.viewStateKey, {
+    billing: "all", search: "",
+  });
+  const [limit, setLimit] = useState(20);
+  const query = filters.search.trim().toLowerCase();
+  const matches = jobs.filter((job) => {
+    if (filters.billing === "issued" && !job.fullyInvoiced) return false;
+    if (filters.billing === "pending" && job.fullyInvoiced) return false;
+    return !query || [job.jobNumber, job.customerName, route(job)].some((value) =>
+      value.toLowerCase().includes(query),
+    );
+  });
+  const visibleJobs = matches.slice(0, limit);
+  const loadMoreJobs = useCallback(() => setLimit(limit + 20), [limit]);
+  const hasMoreJobs = visibleJobs.length < matches.length;
+  const loadMoreTarget = useScrollToLoadMore(loaded && !props.detailOnly && hasMoreJobs, loadMoreJobs);
   return (
     <div className={`${props.detailOnly ? "job-layout record-page" : "job-layout"}${props.selected && !props.detailOnly ? " mobile-job-detail" : !props.detailOnly ? " mobile-job-list" : ""}`}>
-      {!props.detailOnly && <Panel title="Jobs" sub={`${jobs.length} persisted records`}>
-        <ListPagination page={pagination.page} pageSize={pagination.pageSize} total={jobs.length} onPage={(page) => setPagination((state) => ({ ...state, page }))} onPageSize={(pageSize) => setPagination((state) => ({ ...state, pageSize, page: 1 }))} />
+      {!props.detailOnly && <Panel title="Jobs" sub={`${visibleJobs.length} shown · ${matches.length} matching jobs`}>
+        <div className="job-history-controls">
+          <div className="dashboard-period-switch" role="group" aria-label="Job billing">
+            {([["all", "All jobs"], ["pending", "To invoice"], ["issued", "Fully invoiced"]] as const).map(([key, title]) => (
+              <button key={key} type="button" aria-pressed={filters.billing === key}
+                className={filters.billing === key ? "active" : ""}
+                onClick={() => {
+                  setFilters((state) => ({ ...state, billing: key }));
+                  setLimit(20);
+                }}>
+                {title}
+              </button>
+            ))}
+          </div>
+          <input type="search" aria-label="Search jobs" placeholder="Job number, customer or port"
+            value={filters.search}
+            onChange={(event) => {
+              const search = event.target.value;
+              setFilters((state) => ({ ...state, search }));
+              setLimit(20);
+            }} />
+        </div>
         <div className="job-list">
+          {!matches.length && <p className="empty-inline">No jobs match this view.</p>}
           {visibleJobs.map((job) => (
             <button
               className={selected?.id === job.id ? "job selected" : "job"}
@@ -1675,9 +1733,14 @@ function Jobs(props: {
               <span>{job.customerName}</span>
               <small>{route(job)}</small>
               {blLabels(job) && <small>{blLabels(job)}</small>}
-              <Tag text={label(job.status)} />
+              <Tag text={job.fullyInvoiced ? "FULLY INVOICED" : label(job.status)} />
             </button>
           ))}
+          {matches.length > 0 && <div ref={loadMoreTarget} className="list-load-more" aria-live="polite">
+            {hasMoreJobs
+              ? <button type="button" className="link-button" onClick={loadMoreJobs}>Load more jobs</button>
+              : query || filters.billing !== "all" ? "All matching jobs loaded" : "All jobs loaded"}
+          </div>}
         </div>
       </Panel>}
       {selected ? (
@@ -1686,7 +1749,7 @@ function Jobs(props: {
           sub={`${selected.customerName} · ${selected.transportMode}`}
           action={props.canEdit ? "Edit job" : undefined}
           onAction={props.onEdit}
-          secondaryAction={props.canEdit ? "Delete job" : undefined}
+          secondaryAction={props.canEdit && !selected.fullyInvoiced ? "Delete job" : undefined}
           onSecondaryAction={props.onDelete}
         >
           <div className="route-summary">
@@ -1978,7 +2041,6 @@ function Invoices({
   const [invoiceTotal, setInvoiceTotal] = useState(invoices.length);
   const invoicePageRequestLock = useRef(false);
   const invoicePageRequestSequence = useRef(0);
-  const loadMoreTarget = useRef<HTMLDivElement>(null);
   const initializedVendorInvoiceFilter = useRef<string | null>(null);
   const [filtersOpen, setFiltersOpen] = useState(true);
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
@@ -2042,17 +2104,8 @@ function Invoices({
     void loadNextInvoicePage(true);
   }, [filtersLoaded, filters.vendorInvoiceStatus, invoices.length, loadNextInvoicePage]);
 
-  useEffect(() => {
-    const target = loadMoreTarget.current;
-    if (!target || typeof IntersectionObserver === "undefined" || loadedInvoiceCount >= invoiceTotal) return;
-    const scrollContainer = target.closest(".panel");
-    const root = scrollContainer && scrollContainer.scrollHeight > scrollContainer.clientHeight ? scrollContainer : null;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) void loadNextInvoicePage();
-    }, { root, rootMargin: "0px 0px 240px 0px" });
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [loadedInvoiceCount, invoiceTotal, loadNextInvoicePage]);
+  const loadMoreInvoices = useCallback(() => void loadNextInvoicePage(), [loadNextInvoicePage]);
+  const loadMoreTarget = useScrollToLoadMore(loadedInvoiceCount < invoiceTotal, loadMoreInvoices);
 
   useEffect(() => {
     const mobile = window.matchMedia("(max-width: 760px)");
